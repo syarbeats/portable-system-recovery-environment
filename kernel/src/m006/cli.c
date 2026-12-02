@@ -193,6 +193,7 @@ static void help(void) {
       "  m053-scan     read downstream Hub port status\n"
       "  m054-info     show multi-slot xHCI registry status\n"
       "  m033-font [normal|large]  show or set the desktop text size\n"
+      "  usb-rescan    look for newly plugged USB keyboards/mice (wireless receivers)\n"
       "  m061-info     show GUI terminal status\n"
       "  m061-open     open the GUI terminal window (Ctrl+Alt+T on the desktop)\n"
       "  halt          stop CPU\n");
@@ -233,6 +234,10 @@ void psre_m006_execute(const char *input) {
         else if(equal(cmd,"m052-info")) psre_m052_report();
         else if(equal(cmd,"m053-info")) psre_m053_report();
         else if(equal(cmd,"m054-info")) psre_m054_report();
+        else if(equal(cmd,"usb-rescan")) {
+            if(psre_m049_rescan()) serial_write("[M049] New USB input device added.\n");
+            else { const psre_m049_status_t *u=psre_m049_get_status(); serial_write("[M049] No new keyboard/mouse found (rescans="); print_u64(u->rescans); serial_write(", enumeration failures="); print_u64(u->enumeration_failures); serial_write(").\n"); }
+        }
         else if(equal(cmd,"m033-font")) {
             if(!*arg) { serial_write("[M033] Desktop text size: "); serial_write(psre_m033_ui_large()?"large":"normal"); serial_write("  (usage: m033-font normal|large)\n"); }
             else if(equal(arg,"large")||equal(arg,"normal")) {

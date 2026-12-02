@@ -1,4 +1,5 @@
 #include <psre/m037/widget.h>
+#include <psre/m062/ui3d.h>
 #include <psre/m030/input.h>
 #include <psre/m029/layout.h>
 #include <psre/m032/graphics.h>
@@ -44,9 +45,9 @@ static psre_m037_widget_id_t next_focus(bool rev){uint8_t start=status.focused_w
 static bool draw_text(const char*s,int32_t x,int32_t y,uint32_t w,uint32_t h,psre_m032_color_t fg){psre_m033_text_style_t st={.x=x,.y=y,.width=w,.height=h,.spacing=1,.font=PSRE_M033_FONT_8X8,.foreground=fg,.background={0,0,0},.opaque_background=false};return psre_m033_draw_string(s,&st);}
 bool psre_m037_render(void){if(!status.initialized)return false;bool ok=true;for(uint8_t i=0;i<PSRE_M037_MAX_WIDGETS;++i){widget_t*w=&widgets[i];if(!w->used)continue;bool focus=status.focused_widget==i;psre_m032_color_t fg=w->enabled?w->foreground:rgb(115,125,138);
  if(w->type==PSRE_M037_LABEL)ok=draw_text(w->text,w->x,w->y,(uint32_t)w->width,(uint32_t)w->height,fg)&&ok;
- else if(w->type==PSRE_M037_BUTTON){psre_m032_color_t fill=!w->enabled?rgb(65,72,82):(w->pressed?rgb(25,75,112):(focus?rgb(45,125,170):(w->hovered?rgb(50,115,155):rgb(35,95,135))));ok=psre_m032_fill_rect(w->x,w->y,w->width,w->height,fill)&&ok;ok=psre_m032_draw_rect(w->x,w->y,w->width,w->height,focus?rgb(255,220,90):rgb(190,215,235))&&ok;ok=draw_text(w->text,w->x+6,w->y+(w->height-8)/2,(uint32_t)(w->width-12),12,rgb(255,255,255))&&ok;}
- else if(w->type==PSRE_M037_TEXTBOX){ok=psre_m032_fill_rect(w->x,w->y,w->width,w->height,rgb(245,248,252))&&ok;ok=psre_m032_draw_rect(w->x,w->y,w->width,w->height,focus?rgb(45,145,205):rgb(110,125,140))&&ok;ok=draw_text(w->text,w->x+5,w->y+(w->height-8)/2,(uint32_t)(w->width-10),12,rgb(25,35,48))&&ok;if(focus)ok=psre_m032_fill_rect(w->x+7+(int32_t)w->length*8,w->y+5,1,w->height-10,rgb(30,70,100))&&ok;}
- else if(w->type==PSRE_M037_CHECKBOX){ok=psre_m032_draw_rect(w->x,w->y+2,14,14,focus?rgb(255,220,90):rgb(210,225,238))&&ok;if(w->checked)ok=psre_m032_draw_line(w->x+3,w->y+9,w->x+6,w->y+13,rgb(65,190,125))&&psre_m032_draw_line(w->x+6,w->y+13,w->x+12,w->y+4,rgb(65,190,125))&&ok;ok=draw_text(w->text,w->x+21,w->y+4,(uint32_t)(w->width-21),12,fg)&&ok;}
+ else if(w->type==PSRE_M037_BUTTON){psre_m062_button_state_t bs=!w->enabled?PSRE_M062_BTN_DISABLED:(w->pressed?PSRE_M062_BTN_PRESSED:((focus||w->hovered)?PSRE_M062_BTN_HOVER:PSRE_M062_BTN_NORMAL));ok=psre_m062_button_text(w->x,w->y,w->width,w->height,w->text,rgb(40,110,175),bs,focus)&&ok;}
+ else if(w->type==PSRE_M037_TEXTBOX){ok=psre_m062_textfield(w->x,w->y,w->width,w->height,rgb(248,250,253),focus)&&ok;ok=draw_text(w->text,w->x+5,w->y+(w->height-(psre_m033_ui_large()?13:8))/2,(uint32_t)(w->width-10),12,rgb(25,35,48))&&ok;if(focus)ok=psre_m032_fill_rect(w->x+7+(int32_t)w->length*8,w->y+5,1,w->height-10,rgb(30,70,100))&&ok;}
+ else if(w->type==PSRE_M037_CHECKBOX){ok=psre_m062_checkbox(w->x,w->y+2,w->checked,focus,w->enabled)&&ok;ok=draw_text(w->text,w->x+21,w->y+(psre_m033_ui_large()?2:4),(uint32_t)(w->width-21),12,fg)&&ok;}
  }++status.redraws;return ok;}
 bool psre_m037_handle_event(const psre_input_event_t*e){if(!status.initialized||!e)return false;++status.events_received;const psre_m030_status_t*in=psre_m030_get_status();
  if(e->type==PSRE_INPUT_MOUSE_MOVE){

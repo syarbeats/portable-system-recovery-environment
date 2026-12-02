@@ -99,6 +99,13 @@ bool psre_m030_initialize_headless(void) {
     return true;
 }
 
+bool psre_m030_attach_source(void) {
+    const psre_m025_status_t *source = psre_m025_get_status();
+    if (!status.initialized || !source || !source->initialized) return false;
+    status.source_available = true;
+    return true;
+}
+
 bool psre_m030_poll(uint32_t timeout_ticks) {
     if (!status.initialized || timeout_ticks == 0u) return false;
     bool source_activity = status.source_available ? psre_m025_poll(timeout_ticks) : false;

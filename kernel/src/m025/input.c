@@ -37,6 +37,13 @@ static void key_event(uint8_t key,bool down,uint8_t modifiers){
     push(e);
 }
 static void process_keyboard(const uint8_t *r,uint16_t n){if(!psre_m023_process_report(r,n))return;uint8_t newly_pressed=0;(void)psre_m027_process_report(r,n,psre_pit_ticks(),&newly_pressed);const psre_m023_status_t *k=psre_m023_get_status();for(uint8_t i=0;i<6u;++i)if(k->keys[i]==1u)return;for(uint8_t bit=0;bit<8u;++bit){uint8_t mask=(uint8_t)(1u<<bit);if((k->modifiers&mask)!=(previous_modifiers&mask))key_event((uint8_t)(0xE0u+bit),(k->modifiers&mask)!=0u,k->modifiers);}for(uint8_t i=0;i<6u;++i)if(previous_keys[i]&&!contains(k->keys,previous_keys[i]))key_event(previous_keys[i],false,k->modifiers);for(uint8_t i=0;i<6u;++i)if(k->keys[i]&&!contains(previous_keys,k->keys[i]))key_event(k->keys[i],true,k->modifiers);for(uint8_t i=0;i<6u;++i)previous_keys[i]=k->keys[i];previous_modifiers=k->modifiers;}
+static void emit_mouse(uint8_t buttons,int16_t dx,int16_t dy,int8_t wheel,int8_t hwheel){
+    if(dx||dy){psre_input_event_t e={0};e.type=PSRE_INPUT_MOUSE_MOVE;e.device=PSRE_INPUT_DEVICE_MOUSE;e.delta_x=dx;e.delta_y=dy;e.buttons=buttons;push(e);}
+    for(uint8_t bit=0;bit<8u;++bit){uint8_t mask=(uint8_t)(1u<<bit);if((buttons&mask)!=(previous_buttons&mask)){psre_input_event_t e={0};e.type=(buttons&mask)?PSRE_INPUT_MOUSE_BUTTON_DOWN:PSRE_INPUT_MOUSE_BUTTON_UP;e.device=PSRE_INPUT_DEVICE_MOUSE;e.code=(uint8_t)(bit+1u);e.buttons=buttons;push(e);}}
+    if(wheel){psre_input_event_t e={0};e.type=PSRE_INPUT_MOUSE_WHEEL;e.device=PSRE_INPUT_DEVICE_MOUSE;e.wheel=wheel;e.buttons=buttons;push(e);}
+    if(hwheel){psre_input_event_t e={0};e.type=PSRE_INPUT_MOUSE_HWHEEL;e.device=PSRE_INPUT_DEVICE_MOUSE;e.horizontal_wheel=hwheel;e.buttons=buttons;push(e);}
+    previous_buttons=buttons;
+}
 static void process_mouse(const uint8_t *r,uint16_t n){
     uint8_t buttons=0; int16_t dx=0,dy=0; int8_t wheel=0,hwheel=0;
     if(mouse_uses_boot_protocol) {
@@ -49,11 +56,7 @@ static void process_mouse(const uint8_t *r,uint16_t n){
         buttons=m->buttons; dx=m->delta_x; dy=m->delta_y;
         wheel=m->wheel; hwheel=m->horizontal_wheel;
     }
-    if(dx||dy){psre_input_event_t e={0};e.type=PSRE_INPUT_MOUSE_MOVE;e.device=PSRE_INPUT_DEVICE_MOUSE;e.delta_x=dx;e.delta_y=dy;e.buttons=buttons;push(e);}
-    for(uint8_t bit=0;bit<8u;++bit){uint8_t mask=(uint8_t)(1u<<bit);if((buttons&mask)!=(previous_buttons&mask)){psre_input_event_t e={0};e.type=(buttons&mask)?PSRE_INPUT_MOUSE_BUTTON_DOWN:PSRE_INPUT_MOUSE_BUTTON_UP;e.device=PSRE_INPUT_DEVICE_MOUSE;e.code=(uint8_t)(bit+1u);e.buttons=buttons;push(e);}}
-    if(wheel){psre_input_event_t e={0};e.type=PSRE_INPUT_MOUSE_WHEEL;e.device=PSRE_INPUT_DEVICE_MOUSE;e.wheel=wheel;e.buttons=buttons;push(e);}
-    if(hwheel){psre_input_event_t e={0};e.type=PSRE_INPUT_MOUSE_HWHEEL;e.device=PSRE_INPUT_DEVICE_MOUSE;e.horizontal_wheel=hwheel;e.buttons=buttons;push(e);}
-    previous_buttons=buttons;
+    emit_mouse(buttons,dx,dy,wheel,hwheel);
 }
 static uint8_t keyboard_slot,mouse_slot;
 /* Add the HID device currently held by M018/M021. Safe to call once per enumerated
@@ -83,8 +86,30 @@ bool psre_m025_add_device(void){
     serial_write(st.keyboard_active&&st.mouse_active?"[M026] Keyboard and mouse endpoints active.\n":st.keyboard_active?"[M026] Keyboard endpoint active; mouse unavailable.\n":st.mouse_active?"[M026] Mouse endpoint active; keyboard unavailable.\n":"[M026] No supported HID boot input endpoint.\n");
     return st.initialized;
 }
+static bool (*poll_hook)(void);
+void psre_m025_set_external_sources(bool keyboard,bool mouse){
+    st.external_keyboard=keyboard; st.external_mouse=mouse;
+    if(keyboard||mouse) st.initialized=true;
+}
+void psre_m025_set_poll_hook(bool (*hook)(void)){poll_hook=hook;}
+void psre_m025_inject_key(uint8_t usage,uint8_t kind,uint8_t modifiers,uint8_t leds){
+    psre_input_event_t e={0};
+    e.type=kind==1u?PSRE_INPUT_KEY_UP:kind==2u?PSRE_INPUT_KEY_REPEAT:PSRE_INPUT_KEY_DOWN;
+    e.device=PSRE_INPUT_DEVICE_KEYBOARD; e.code=usage; e.modifiers=modifiers;
+    e.character=kind==1u?0:psre_m029_translate(usage,modifiers,leds);
+    push(e);
+}
+void psre_m025_inject_mouse(uint8_t buttons,int16_t dx,int16_t dy,int8_t wheel){emit_mouse(buttons,dx,dy,wheel,0);++st.mouse_polls;}
+void psre_m025_remove_slot(uint8_t slot_id){
+    if(st.keyboard_active&&keyboard_slot==slot_id){st.keyboard_active=false;keyboard_slot=0;}
+    if(st.mouse_active&&mouse_slot==slot_id){st.mouse_active=false;mouse_slot=0;}
+    st.endpoint_configured=st.keyboard_active||st.mouse_active;
+    st.active_device=st.keyboard_active?PSRE_INPUT_DEVICE_KEYBOARD:st.mouse_active?PSRE_INPUT_DEVICE_MOUSE:PSRE_INPUT_DEVICE_NONE;
+}
 bool psre_m025_initialize(void){st=(psre_m025_status_t){0};head=tail=count=0;previous_modifiers=previous_buttons=0;for(uint8_t i=0;i<6u;++i)previous_keys[i]=0;mouse_uses_boot_protocol=false;keyboard_slot=mouse_slot=0;return psre_m025_add_device();}
 bool psre_m025_poll(uint32_t timeout){if(!st.initialized||!timeout)return false;bool any=false;++st.polls;
+    /* PS/2 reads trap into BIOS SMM emulation on many PCs (slow): skip them once USB provides both devices */
+    if(poll_hook&&!(st.keyboard_active&&st.mouse_active)&&poll_hook())any=true;
     if(st.keyboard_active){const psre_m023_status_t *k=psre_m023_get_status();uint16_t n=0;uint16_t cap=k->max_packet_size<=sizeof(keyboard_report)?k->max_packet_size:0;if(cap&&psre_m022_interrupt_in_slot(keyboard_slot,k->endpoint_address,keyboard_report,cap,&n,0u)){++st.keyboard_polls;process_keyboard(keyboard_report,n);any=true;}else ++st.transfer_errors;}
     if(st.mouse_active){
         uint8_t endpoint=mouse_uses_boot_protocol?psre_m024_get_status()->endpoint_address:psre_m028_get_status()->endpoint_address;

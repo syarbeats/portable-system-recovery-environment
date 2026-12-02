@@ -1,4 +1,126 @@
 
+## Build 4.9.28 — fix: every USB device failed at "address device" on a real PC (Intel 8086:8C31)
+Evidence (photo of the diagnostics panel): xHCI running, devices seen on ports 1/3/5/7 (two LS, two HS), all four
+`FAIL address device`; keyboard and mouse never came up.
+Cause: control transfers that carry data (GET_DESCRIPTOR right after Address Device) were queued with the CHAIN bit set
+on the Setup TRB (a reserved bit) and on the Data TRB (which chains the Status TRB into the data stage). QEMU ignores
+it; a real xHCI answers TRB Error, so every enumeration died at the first descriptor read.
+- M018: no CHAIN on Setup/Data TRBs (`control_in_raw`, `control_out`); EP0 ring Link TRB now points to the ring start.
+- M012/M015: scratchpad count decoded with Hi/Lo swapped (`Max = Hi[25:21]<<5 | Lo[31:27]`): this controller needs 16
+  buffers, 512 were provided; controllers with Hi != 0 got too few. New `psre_m012_scratchpad_count()`.
+- M049/M067: the panel now shows why a port failed: stage (Address Device command / descriptor read) and the xHCI
+  completion code with its name (TRB error, USB transaction error, parameter error ...).
+- M025: PS/2 polling stops once USB keyboard and mouse are both active (PS/2 port reads trap into BIOS emulation on some PCs).
+- Tests: tests/m062 simulator now rejects what a real controller rejects (reserved/chain bits, directions, malformed
+  Address Device / Evaluate Context contexts) and fails on the old code at the first HS device; tests/m059 validates
+  every Configure Endpoint context and Normal TRB; tests/m069 (scratchpad decode); tests/m067, m064.
+
+## Build 4.9.27 — taskbar clock keeps running without input
+Symptom: the clock in the bottom-right corner advanced only while the mouse moved and froze when it stood still.
+Cause: the desktop is only redrawn in response to input events; the clock was drawn as part of that redraw, so with no
+events there was no redraw.
+- M035 `psre_m035_refresh_clock()`: redraws when the second shown on the clock has changed (one cheap compare otherwise).
+- M050 `clock_task` calls it every 100 ms, so the clock updates once per second whether or not there is any input.
+- Tests: tests/m035 (only redraws on a new second, once), tests/m066 (real pixels of the clock change with no input).
+
+## Build 4.9.26 — PS/2 keyboard and mouse fallback (M068)
+- New polled i8042 driver: keyboard (scan set 1, modifiers, caps lock, typematic repeat, E0 keys, Pause) and mouse
+  (3-byte, IntelliMouse 4-byte wheel, resync). Used when the USB keyboard/mouse is missing: laptops with an internal
+  keyboard/touchpad, desktops with PS/2 ports. Events go through M025 (`psre_m025_inject_key/mouse`).
+- M049 probes PS/2 at boot when USB did not provide both devices; a PC with only PS/2 input now reaches the desktop
+  with working input.
+- Test: `make test-m068` (fake i8042), PS/2-only scenario in tests/m064.
+
+## Build 4.9.25 — on-screen USB/input diagnostics (M067)
+- Panel on the desktop that opens by itself while the keyboard or mouse is missing or the mouse never reported:
+  controller id/state, ports with a device, per-port result (speed, VID:PID, OK / FAIL stage, tries), keyboard/mouse
+  (USB and PS/2), report counters, endpoint statistics and a hint. F12 toggles, Esc or a click on the title closes.
+  PCs normally have no serial port, so this is how a failure can be read off the screen.
+- Test: `make test-m067`; desktop integration test (M066) checks that the panel opens when there is no input.
+
+## Build 4.9.24 — enumeration hardening for real hardware
+- M015: Intel 7/8-series xHCI (Panther Point 1E31, Lynx Point 8C31, Lynx Point-LP 9C31): USB ports are routed from
+  EHCI to xHCI (vendor registers 0xD0-0xDC, as Linux does); without it no device is visible.
+- M049: USB reset recovery delay; each connected port gets two attempts with a 100 ms pause and is retried by later
+  rescans up to four times (low-speed devices often fail the first transaction); empty ports are no longer reset.
+- M049 records the result of every port (`psre_m049_get_port_info`).
+- Test: extended tests/m064 (flaky device succeeds on a later try, hopeless device stops after four tries).
+
+## Build 4.9.23 — fix: keyboard and mouse dead after the 3D desktop
+Symptom: boot log showed `[M035] GUI shell initialized.` followed by `[M049] GUI initialization failed; serial
+recovery retained.` and `[M055] No active USB input source`; keyboard and mouse were detected and active but never polled.
+Cause: `psre_m035_initialize()` ended with `return psre_m035_render();` and since 4.9.20 the render result was the
+`&&`-chain of every drawing primitive. One primitive reported "nothing drawn" (zero-height bars in the 22 px
+taskbar monitor glyph), so GUI init counted as failed and M049 discarded the working USB input.
+- M035: initialization no longer depends on the first render's result; glyph bars are at least 1 px; empty fills OK.
+- M034: `psre_m034_render()` returns true while the framebuffer is available; clipped/empty primitives are counted in
+  `draw_warnings` instead of failing the desktop.
+- M062: `psre_m062_fill` (empty rectangle = success).
+- Test: `make test-m066` runs the real GUI stack at six resolutions under AddressSanitizer/UBSan and checks that GUI
+  initialization succeeds (fails on the old code); unit checks added to tests/m034 and tests/m035.
+
+## Build 4.9.22 — 3D windows, widgets and controls
+- M034: windows drawn with a soft drop shadow, rounded top corners, gradient glass title bar with gloss,
+  glossy red close button, recessed body and a text shadow on the title. Focused and unfocused windows differ.
+- M034: new arrow pointer with outline and shadow (M062 sprite); no full-screen clear (the wallpaper covers it).
+- M037/M038: buttons are raised 3D pills (normal / hover / pressed / disabled), text fields and checkboxes are recessed.
+- M040: recessed group frames and fields, gradient list selection, glossy progress bar, slider with a shaded 3D knob.
+- M061: terminal scroll bar with raised thumb, 3D arrow buttons, grip lines and a recessed track.
+
+## Build 4.9.21 — 3D desktop, icons, taskbar and Start menu
+- M035: glossy rounded icon tiles with soft shadows and new glyphs (document, monitor, USB drive, terminal,
+  gear, folder); labels with a drop shadow, centred under the tile.
+- M035: frosted-glass taskbar (translucent, with highlight line and shadow), raised Start button that looks pressed
+  while the menu is open, glossy quick-launch tiles, clock in a recessed tray.
+- M035: Start menu with shadow, gradient panel, per-item icons and a glossy selection pill.
+
+## Build 4.9.20 — modern wallpaper and 3D drawing foundation
+- M031: `psre_m031_blend_rect` (alpha blending) and an off-screen wallpaper layer (`layer_begin/end/blit`).
+- M062 UI 3D theme: gradients, anti-aliased rounded corners, translucent glass/gloss, soft shadows, bevels,
+  raised buttons, recessed fields, glossy tiles, shaded orbs, text controls.
+- Modern aurora wallpaper (teal / violet / blue / pink glows, vignette, ordered dithering) generated once
+  (~16 ms) and cached; each frame it is one 3 MB copy (~0.25 ms). Falls back to a vertical gradient if memory is short.
+- Tests: `make test-m065`, extended tests/m060.
+
+## Build 4.9.19 — USB hot-plug
+- M049 `psre_m049_rescan()`: every 2 s (M050 task) and on demand (`usb-rescan`, also from the GUI terminal) new
+  root-port connections are enumerated. A wireless receiver plugged in after boot now works, also when the
+  desktop was started without any input device (M030 `psre_m030_attach_source`).
+- Each connection is examined once (non-HID devices are not retried); unplugging drops the device's endpoints
+  (`psre_m025_remove_slot`, `psre_m022_remove_slot`) and frees the slot (`psre_m017_disable_slot`).
+- Boot log is never drawn over a running desktop during a rescan.
+- Event ring: code that waits for its own event (M017/M018) forwards foreign Transfer Events to M022
+  (`psre_m015_set_transfer_event_sink`); previously a keyboard/mouse report seen during enumeration was lost and
+  the endpoint stayed stuck.
+- Boot screen shows "USB keyboard/mouse detected / not found".
+
+## Build 4.9.18 — wireless receiver HID support
+- M021: one unusable HID interface (vendor/HID++ ...) no longer fails the whole device; it is skipped.
+  Boot-class interfaces with an unreadable report descriptor fall back to the boot protocol.
+- M021/M028: report descriptors up to 1024 bytes (was 512).
+- M021: Mouse/Keyboard collection detection is scoped to the collection; a consumer/vendor collection in the
+  same interface is no longer mistaken for a mouse.
+- M028: a mouse inside a multi-function interface (mouse + consumer/keyboard report IDs) is accepted; reports of
+  other report IDs are ignored instead of counted as malformed; only mouse reports must fit the endpoint packet
+  size; SET_PROTOCOL STALL is tolerated.
+- M028 bug fix: X, Y and Wheel declared in one Input item were all mapped to consecutive usages, so the scroll
+  wheel (0x38) became Z (0x32) and was never reported. Each element now has its own usage.
+- Test: `make test-m063`.
+
+## Build 4.9.17 — real-hardware endpoint robustness
+- M022: xHCI Interval field for Low/Full-speed endpoints is now floor(log2(bInterval*8)) clamped to 3..10 (old
+  formula produced 2 for bInterval=1, invalid on real xHCI).
+- M022: an error completion (stall, USB transaction error ...) halts the endpoint; it is now recovered with
+  Reset Endpoint + Set TR Dequeue Pointer instead of staying silent.
+- M018: same recovery for EP0, so one unsupported control request cannot break enumeration.
+
+## Build 4.9.16 — Low/Full-speed enumeration (wireless dongles)
+- M018: initial EP0 max packet size LS=8, FS=64, HS=64, SS=512 (all non-HS devices were assumed 8, so Full-speed
+  devices with a larger EP0 failed with Babble errors).
+- M018: for LS/FS the device descriptor is read in two steps (8 bytes, Evaluate Context with the real EP0 max
+  packet size, then 18 bytes).
+- Test: `make test-m062` (simulated xHC that reproduces the babble error).
+
 ## Build 4.9.15 — terminal scroll bar
 - M061: real scroll bar on the right edge of the terminal: up/down arrow buttons, draggable thumb sized to the
   visible fraction of the 256-line history, click on the track to page up/down. Mouse wheel, PgUp/PgDn unchanged.

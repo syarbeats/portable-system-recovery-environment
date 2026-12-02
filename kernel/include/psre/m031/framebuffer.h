@@ -39,5 +39,16 @@ bool psre_m031_draw_test_pattern(void);
 bool psre_m031_enable_backbuffer(void);
 bool psre_m031_backbuffer_enabled(void);
 bool psre_m031_present(void);
+/* Alpha blend a solid colour over a rectangle of the draw target (alpha 0..255). Used for soft shadows,
+   glass panels and gloss highlights. */
+bool psre_m031_blend_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h,
+                          uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha);
+/* Off-screen layer for content that rarely changes (the wallpaper): draw it once between
+   layer_begin/layer_end, then layer_blit() copies it to the draw target in one fast copy. */
+bool psre_m031_layer_begin(void);      /* false if no memory: caller draws directly each frame */
+void psre_m031_layer_end(void);
+bool psre_m031_layer_ready(void);
+bool psre_m031_layer_blit(void);
+void psre_m031_layer_invalidate(void);
 void psre_m031_report(void);
 #endif

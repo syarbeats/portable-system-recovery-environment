@@ -8,7 +8,7 @@
 
 #define M021_HID_CLASS 0x03u
 #define M021_DESC_REPORT 0x22u
-#define M021_MAX_REPORT_DESCRIPTOR 512u
+#define M021_MAX_REPORT_DESCRIPTOR 1024u   /* wireless/gaming mice often exceed 512 bytes */
 #define M021_ENDPOINT_INTERRUPT 0x03u
 #define M021_ENDPOINT_IN 0x80u
 
@@ -47,7 +47,7 @@ static bool parse_report_descriptor(psre_m021_hid_interface_t *it,
     uint32_t usage_page=0, report_size=0, report_count=0;
     uint32_t local_usage=0;
     uint8_t report_id=0;
-    bool app_keyboard=false, app_mouse=false;
+    uint8_t depth=0, mouse_depth=0, kbd_depth=0;   /* collection nesting where Mouse/Keyboard apps start */
     uint16_t pos=0;
     while(pos<length) {
         uint8_t prefix=data[pos++];
@@ -87,17 +87,21 @@ static bool parse_report_descriptor(psre_m021_hid_interface_t *it,
                     return false;
                 psre_m021_report_id_t *rid=&it->report_ids[idx];
                 rid->input_bits=(uint16_t)(rid->input_bits+bits);
-                if(app_keyboard || usage_page==0x07u) rid->has_keyboard=true;
-                if(app_mouse || (usage_page==0x01u && local_usage==0x02u))
-                    rid->has_mouse=true;
+                if(kbd_depth || usage_page==0x07u) rid->has_keyboard=true;
+                if(mouse_depth) rid->has_mouse=true;
                 local_usage=0;
             } else if(tag==9u || tag==11u) { /* Output / Feature */
                 local_usage=0;
-            } else if(tag==10u) { /* Collection */
-                if(usage_page==0x01u && local_usage==0x02u) app_mouse=true;
-                if(usage_page==0x07u && local_usage==0x06u) app_keyboard=true;
+            } else if(tag==10u) { /* Collection: remember where a Mouse/Keyboard application starts */
+                if(depth==255u) return false;
+                if(usage_page==0x01u && local_usage==0x02u && !mouse_depth) mouse_depth=(uint8_t)(depth+1u);
+                if(usage_page==0x01u && local_usage==0x06u && !kbd_depth) kbd_depth=(uint8_t)(depth+1u);
+                ++depth;
                 local_usage=0;
-            } else if(tag==12u) { /* End Collection */
+            } else if(tag==12u) { /* End Collection: the flags must not leak into the next collection */
+                if(depth) --depth;
+                if(mouse_depth && depth<mouse_depth) mouse_depth=0;
+                if(kbd_depth && depth<kbd_depth) kbd_depth=0;
                 local_usage=0;
             }
         }
@@ -134,19 +138,18 @@ bool psre_m021_probe_hid(void) {
         if(src->class_code!=M021_HID_CLASS || src->alternate_setting!=0u)
             continue;
         if(st.hid_interface_count>=PSRE_M021_MAX_HID_INTERFACES) {
-            st.failure_stage=2;return false;
+            serial_write("[M021] Too many HID interfaces; the rest are ignored.\n");
+            break;
         }
-        psre_m021_hid_interface_t *dst=&st.interfaces[st.hid_interface_count++];
-        dst->present=true;
-        dst->interface_number=src->number;
-        dst->subclass=src->subclass;
-        dst->protocol=src->protocol;
-        dst->report_descriptor_length=src->hid_report_descriptor_length;
-        if(!src->hid_descriptor_present || !src->hid_report_descriptor_length ||
-           src->hid_report_descriptor_length>M021_MAX_REPORT_DESCRIPTOR) {
-            serial_write("[M021] HID interface has missing/unsupported Report Descriptor length.\n");
-            st.failure_stage=3;return false;
-        }
+        /* Work on a candidate and commit it only if usable: a receiver often has extra vendor
+           interfaces (HID++, firmware update ...) that must not hide the keyboard or mouse. */
+        psre_m021_hid_interface_t cand={0};
+        cand.present=true;
+        cand.interface_number=src->number;
+        cand.subclass=src->subclass;
+        cand.protocol=src->protocol;
+        cand.report_descriptor_length=src->hid_report_descriptor_length;
+        uint8_t fail=0;
         bool endpoint_found=false;
         for(uint8_t e=0;e<src->endpoint_count;++e) {
             uint8_t ix=(uint8_t)(src->first_endpoint+e);
@@ -154,27 +157,37 @@ bool psre_m021_probe_hid(void) {
             const psre_m019_endpoint_t *ep=&m19->endpoints[ix];
             if((ep->address&M021_ENDPOINT_IN) &&
                ((ep->attributes&3u)==M021_ENDPOINT_INTERRUPT)) {
-                dst->interrupt_in_endpoint=ep->address;
-                dst->max_packet_size=(uint16_t)(ep->max_packet_size&0x07FFu);
-                dst->interval=ep->interval;
+                cand.interrupt_in_endpoint=ep->address;
+                cand.max_packet_size=(uint16_t)(ep->max_packet_size&0x07FFu);
+                cand.interval=ep->interval;
                 endpoint_found=true;break;
             }
         }
-        if(!endpoint_found || !dst->max_packet_size) {
-            serial_write("[M021] HID interface has no valid Interrupt IN endpoint.\n");
-            st.failure_stage=4;return false;
+        if(!endpoint_found || !cand.max_packet_size) fail=4;
+        else if(!src->hid_descriptor_present || !src->hid_report_descriptor_length ||
+                src->hid_report_descriptor_length>M021_MAX_REPORT_DESCRIPTOR) fail=3;
+        else if(!get_report_descriptor(cand.interface_number,cand.report_descriptor_length)) fail=5;
+        else if(!parse_report_descriptor(&cand,report_buffer,cand.report_descriptor_length)) fail=6;
+        if(!fail) {
+            cand.kind=determine_kind(&cand);
+            ++st.descriptors_read;
+        } else if(endpoint_found && fail!=4 && src->subclass==1u && (src->protocol==1u||src->protocol==2u)) {
+            /* Boot-class interface whose report descriptor cannot be used: the boot protocol
+               is fully defined, so classify by bInterfaceProtocol (1 keyboard, 2 mouse). */
+            cand.report_id_count=0;
+            cand.kind=(src->protocol==1u)?PSRE_HID_DEVICE_KEYBOARD:PSRE_HID_DEVICE_MOUSE;
+            serial_write("[M021] Using boot protocol for interface ");dec(src->number);
+            serial_write(" (report descriptor unusable, stage ");dec(fail);serial_write(").\n");
+        } else {
+            serial_write("[M021] Skipping HID interface ");dec(src->number);
+            serial_write(fail==4?" (no Interrupt IN endpoint)":fail==3?" (missing/oversized report descriptor)":
+                         fail==5?" (GET_DESCRIPTOR(Report) failed)":" (report descriptor not understood)");
+            serial_write(".\n");
+            st.failure_stage=fail; ++st.skipped_interfaces;
+            continue;
         }
-        if(!get_report_descriptor(dst->interface_number,dst->report_descriptor_length)) {
-            serial_write("[M021] GET_DESCRIPTOR(Report) failed.\n");
-            st.failure_stage=5;return false;
-        }
-        if(!parse_report_descriptor(dst,report_buffer,dst->report_descriptor_length)) {
-            serial_write("[M021] Report Descriptor malformed or unsupported.\n");
-            st.failure_stage=6;return false;
-        }
-        dst->kind=determine_kind(dst);
-        ++st.descriptors_read;
-        switch(dst->kind) {
+        st.interfaces[st.hid_interface_count++]=cand;
+        switch(cand.kind) {
             case PSRE_HID_DEVICE_KEYBOARD: ++st.keyboard_count;break;
             case PSRE_HID_DEVICE_MOUSE: ++st.mouse_count;break;
             case PSRE_HID_DEVICE_KEYBOARD_MOUSE:
@@ -183,9 +196,11 @@ bool psre_m021_probe_hid(void) {
         }
     }
     if(!st.hid_interface_count) {
-        serial_write("[M021] No HID interface found in active configuration.\n");
-        st.failure_stage=7;return false;
+        serial_write("[M021] No usable HID interface found in active configuration.\n");
+        if(!st.failure_stage) st.failure_stage=7;
+        return false;
     }
+    st.failure_stage=0;            /* at least one interface is usable; skipped ones are counted */
     st.success=true;
     serial_write("[M021] HID interface(s) parsed. Interrupt endpoints identified; input polling driver is not yet active.\n");
     return true;
@@ -207,7 +222,7 @@ void psre_m021_report(void) {
     serial_write(" Keyboard=");dec(st.keyboard_count);
     serial_write(" Mouse=");dec(st.mouse_count);
     serial_write(" Other=");dec(st.other_count);
-    serial_write(" Failure stage=");dec(st.failure_stage);serial_write("\n");
+    serial_write(" Skipped=");dec(st.skipped_interfaces);serial_write(" Failure stage=");dec(st.failure_stage);serial_write("\n");
     for(uint8_t i=0;i<st.hid_interface_count;++i) {
         const psre_m021_hid_interface_t *it=&st.interfaces[i];
         serial_write("IF ");dec(it->interface_number);

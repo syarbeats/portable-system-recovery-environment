@@ -52,6 +52,10 @@ bool psre_m012_parse_capability_snapshot(const uint8_t *b, uint32_t n,
     return true;
 }
 
+uint16_t psre_m012_scratchpad_count(uint32_t hcsparams2) {
+    return (uint16_t)((((hcsparams2 >> 21) & 0x1Fu) << 5) | ((hcsparams2 >> 27) & 0x1Fu));
+}
+
 bool psre_m012_software_selftest(void) {
     uint8_t sample[0x1C] = {0};
     psre_m012_xhci_caps_t parsed;

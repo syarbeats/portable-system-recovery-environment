@@ -29,6 +29,8 @@ typedef struct {
     uint16_t ring_enqueue;
     /* Completed report waiting to be consumed by the caller. */
     bool ready;
+    bool needs_recovery;            /* endpoint halted by an error completion */
+    uint8_t recovery_attempts;
     uint16_t ready_len;
     uint8_t ready_buf[M022_MAX_PACKET];
 } m022_endpoint_t;
@@ -37,6 +39,15 @@ static m022_endpoint_t endpoints[PSRE_M022_MAX_ENDPOINTS];
 static uint8_t endpoint_count, context_bytes;
 static void dec(uint32_t v){char b[10];unsigned n=0;if(!v){serial_write("0");return;}while(v&&n<sizeof(b)){b[n++]=(char)('0'+v%10u);v/=10u;}while(n)serial_write_char(b[--n]);}
 static void hex8(uint8_t v){static const char h[]="0123456789ABCDEF";serial_write_char(h[v>>4]);serial_write_char(h[v&15u]);}
+uint32_t psre_m022_interval_field(uint8_t speed_id,uint8_t binterval){
+    if(!binterval)binterval=1u;
+    if(speed_id>=3u){ uint32_t f=(uint32_t)binterval-1u; return f>15u?15u:f; }   /* HS/SS: 2^(bInterval-1) microframes */
+    uint32_t period=(uint32_t)binterval*8u, n=0;                                   /* LS/FS: ms -> 125 us units */
+    while((1u<<(n+1u))<=period&&n<15u)++n;                                         /* floor(log2(period)) */
+    if(n<3u)n=3u;
+    if(n>10u)n=10u;
+    return n;
+}
 static m022_endpoint_t *find_endpoint_slot(uint8_t slot,uint8_t address){for(uint8_t i=0;i<endpoint_count;++i)if(endpoints[i].status.endpoint_address==address&&(!slot||endpoints[i].status.slot_id==slot))return &endpoints[i];return 0;}
 static m022_endpoint_t *find_endpoint(uint8_t address){return find_endpoint_slot(0,address);}
 static m022_endpoint_t *find_by_slot_dci(uint8_t slot,uint8_t dci){for(uint8_t i=0;i<endpoint_count;++i)if(endpoints[i].status.slot_id==slot&&endpoints[i].status.endpoint_id==dci)return &endpoints[i];return 0;}
@@ -57,7 +68,7 @@ static void dispatch_event(const psre_xhci_trb_t *ev){
     e->status.completion_code=cc;e->status.transfer_in_flight=false;e->status.transfer_pending=false;
     /* ISP is set on every TRB, so a report shorter than max-packet completes
        with Short Packet (13), which is a success for HID. */
-    if(cc!=1u&&cc!=13u){++e->status.completion_errors;++aggregate.completion_errors;e->status.last_result=3u;return;}
+    if(cc!=1u&&cc!=13u){++e->status.completion_errors;++aggregate.completion_errors;e->status.last_result=3u;e->needs_recovery=true;return;}
     uint16_t requested=e->status.max_packet_size;
     if(residual>requested){e->status.last_result=5u;return;}
     uint16_t got=(uint16_t)(requested-residual);
@@ -67,6 +78,16 @@ static void dispatch_event(const psre_xhci_trb_t *ev){
     e->status.last_requested=requested;e->status.last_actual=got;e->status.last_residual=(uint16_t)residual;e->status.last_result=1u;
     if(!got)++e->status.zero_length_transfers;
     ++e->status.transfer_count;++aggregate.transfer_count;
+}
+void psre_m022_handle_event(const psre_xhci_trb_t *event){ if(event) dispatch_event(event); }
+void psre_m022_remove_slot(uint8_t slot_id){
+    uint8_t w=0;
+    for(uint8_t r=0;r<endpoint_count;++r){
+        if(endpoints[r].status.slot_id==slot_id) continue;
+        if(w!=r) endpoints[w]=endpoints[r];
+        ++w;
+    }
+    endpoint_count=w;
 }
 /* Drain the event ring. If wait_for is non-NULL, stop as soon as it has data or
    after timeout ticks. A timeout is the NORMAL idle case for an interrupt
@@ -81,9 +102,32 @@ static void service_events(m022_endpoint_t *wait_for,uint32_t timeout){
     }
 }
 static bool wait_command(uint8_t slot,uint32_t timeout){uint64_t start=psre_pit_ticks();for(uint64_t i=0;i<M022_SPINS;++i){psre_xhci_trb_t ev;if(psre_m015_wait_event(&ev,0u)){uint8_t type=(uint8_t)((ev.control>>10)&0x3fu),s=(uint8_t)(ev.control>>24);if(type==33u&&s==slot){aggregate.completion_code=(uint8_t)(ev.status>>24);return aggregate.completion_code==1u;}dispatch_event(&ev);}if(psre_pit_ticks()-start>=timeout)break;__asm__ volatile("pause");}++aggregate.timeout_count;return false;}
+/* A Transfer Event with an error code (stall, USB transaction error, babble...) leaves the endpoint
+   Halted. Reset Endpoint + Set TR Dequeue Pointer return it to Running; without this a single glitch
+   (common with wireless receivers) silenced the device for good. */
+#define M022_RESET_ENDPOINT 14u
+#define M022_SET_TR_DEQUEUE 16u
+static bool recover_endpoint(m022_endpoint_t *e){
+    if(e->recovery_attempts>=3u)return false;
+    ++e->recovery_attempts;
+    psre_xhci_trb_t cmd={0};
+    cmd.control=(M022_RESET_ENDPOINT<<10)|((uint32_t)e->status.endpoint_id<<16)|((uint32_t)e->status.slot_id<<24)|M022_CYCLE;
+    bool ok=psre_m015_submit_command(&cmd)&&wait_command(e->status.slot_id,20u);   /* may report 'not halted'; fine */
+    (void)ok;
+    cmd=(psre_xhci_trb_t){0};
+    cmd.parameter=(e->ring_phys+(uint64_t)e->ring_enqueue*sizeof(m022_trb_t))|e->ring_cycle;   /* DCS = producer cycle */
+    cmd.control=(M022_SET_TR_DEQUEUE<<10)|((uint32_t)e->status.endpoint_id<<16)|((uint32_t)e->status.slot_id<<24)|M022_CYCLE;
+    if(!psre_m015_submit_command(&cmd)||!wait_command(e->status.slot_id,20u)||aggregate.completion_code!=1u){
+        ++e->status.recovery_failures;++aggregate.recovery_failures;return false;
+    }
+    e->needs_recovery=false;e->recovery_attempts=0;e->status.transfer_in_flight=false;
+    ++e->status.recoveries;++aggregate.recoveries;
+    return true;
+}
 /* Arm one Normal TRB. At most one is outstanding per endpoint. */
 static bool queue_transfer(m022_endpoint_t *e){
     if(e->status.transfer_in_flight)return true;
+    if(e->needs_recovery&&!recover_endpoint(e))return false;
     m022_trb_t *ring=(m022_trb_t *)(e->dma_virt+M022_PAGE);
     m022_trb_t *t=&ring[e->ring_enqueue];
     t->parameter=e->dma_phys+2u*M022_PAGE;
@@ -116,6 +160,7 @@ bool psre_m022_configure_interrupt_in_multi(uint8_t address,uint16_t mps,uint8_t
     if(endpoint_count>=PSRE_M022_MAX_ENDPOINTS)return false;
     const psre_m015_status_t *ctl=psre_m015_get_status();uint64_t dev_phys=0;void *dev_virt=0;
     if(!dev||!dev->address_assigned||!ctl||ctl->state!=PSRE_M015_STATE_RUNNING||!(address&0x80u)||!(address&0x0fu)||(address&0x70u)||!mps||mps>M022_MAX_PACKET||!interval)return false;
+    psre_m015_set_transfer_event_sink(psre_m022_handle_event);
     m022_endpoint_t *e=&endpoints[endpoint_count];*e=(m022_endpoint_t){0};e->status.attempted=true;e->status.slot_id=dev->slot_id;e->status.endpoint_address=address;e->status.endpoint_id=(uint8_t)(2u*(address&0x0fu)+1u);e->status.max_packet_size=mps;e->status.interval=interval;
     if(!psre_m018_get_context_memory(&dev_phys,&dev_virt,&context_bytes)){e->status.failure_stage=2;return false;}
     if(!psre_m015_dma_alloc_pages(3u,&e->dma_phys,(void **)&e->dma_virt)){e->status.failure_stage=3;return false;}
@@ -126,7 +171,7 @@ bool psre_m022_configure_interrupt_in_multi(uint8_t address,uint16_t mps,uint8_t
     if((slotctx[0]>>27)<e->status.endpoint_id)slotctx[0]=(slotctx[0]&0x07FFFFFFu)|((uint32_t)e->status.endpoint_id<<27);
     uint32_t *ep=(uint32_t *)(input+(uint32_t)context_bytes*(e->status.endpoint_id+1u));
     e->ring_phys=e->dma_phys+M022_PAGE;uint8_t *trmem=input+M022_PAGE;for(uint32_t n=0;n<M022_PAGE;++n)trmem[n]=0;
-    uint32_t interval_field=0;if(dev->speed_id>=3u)interval_field=(uint32_t)(interval-1u);else{uint32_t period=(uint32_t)interval*8u,power=0,value=1u;while(value<period&&power<16u){value<<=1;++power;}interval_field=power?power-1u:0u;}if(interval_field>15u)interval_field=15u;
+    uint32_t interval_field=psre_m022_interval_field(dev->speed_id,interval);
     ep[0]=interval_field<<16;
     /* xHCI Endpoint Context: CErr=3 (bits 2:1), Type=7 Interrupt IN (bits 5:3). */
     ep[1]=(M022_EP_CERR_VALUE<<1)|(M022_EP_TYPE_INTERRUPT_IN<<3)|((uint32_t)mps<<16);ep[2]=(uint32_t)(e->ring_phys|1u);ep[3]=(uint32_t)(e->ring_phys>>32);ep[4]=(uint32_t)mps|((uint32_t)mps<<16);

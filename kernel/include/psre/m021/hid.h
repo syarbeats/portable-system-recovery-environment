@@ -33,6 +33,7 @@ typedef struct {
     bool attempted, success;
     uint8_t hid_interface_count;
     uint8_t keyboard_count, mouse_count, other_count;
+    uint8_t skipped_interfaces;         /* HID interfaces ignored because they could not be read */
     uint16_t descriptors_read;
     uint32_t failure_stage;
     psre_m021_hid_interface_t interfaces[PSRE_M021_MAX_HID_INTERFACES];

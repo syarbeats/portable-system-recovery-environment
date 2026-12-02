@@ -67,7 +67,7 @@ bool psre_m017_enable_slot(uint8_t port) {
         psre_xhci_trb_t event;
         if(psre_m015_wait_command_event(&event,1u)) {
             uint8_t type=(uint8_t)((event.control>>10)&0x3Fu);
-            if(type!=M017_TRB_COMMAND_COMPLETION) continue;
+            if(type!=M017_TRB_COMMAND_COMPLETION) { psre_m015_forward_transfer_event(&event); continue; }
             uint8_t code=(uint8_t)(event.status>>24);
             uint8_t slot=(uint8_t)(event.control>>24);
             status.completion_code=code; status.slot_id=slot;
@@ -87,6 +87,24 @@ bool psre_m017_enable_slot(uint8_t port) {
     }
     status.timeout_stage=8;
     serial_write("[M017] Timed out waiting for Command Completion Event.\n");
+    return false;
+}
+/* Best-effort Disable Slot for a device that was unplugged (frees the xHC slot for reuse). */
+bool psre_m017_disable_slot(uint8_t slot) {
+    if(!slot) return false;
+    psre_xhci_trb_t cmd={0};
+    cmd.control=(10u<<M017_TRB_TYPE_SHIFT)|((uint32_t)slot<<24);
+    if(!psre_m015_submit_command(&cmd)) return false;
+    uint64_t start=psre_pit_ticks();
+    for(uint64_t spins=0;spins<M017_TIMEOUT_SPINS;++spins) {
+        psre_xhci_trb_t event;
+        if(psre_m015_wait_command_event(&event,1u)) {
+            if(((event.control>>10)&0x3Fu)!=M017_TRB_COMMAND_COMPLETION) { psre_m015_forward_transfer_event(&event); continue; }
+            return (uint8_t)(event.status>>24)==1u;
+        }
+        if(psre_pit_ticks()-start>=20u)break;
+        __asm__ volatile("pause");
+    }
     return false;
 }
 void psre_m017_report(void) {

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <psre/version.h>
+#include "../common/m062_stub.h"
 
 /* ---- stubs ---- */
 static serial_sink_t sink; static int sink_installs, stops, renders, presents;

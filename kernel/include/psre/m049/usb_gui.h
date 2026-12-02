@@ -15,10 +15,29 @@ typedef struct {
     uint8_t selected_port, ports_examined;
     psre_m049_stage_t stage;
     uint32_t enumeration_failures, event_polls, events_dispatched;
+    uint32_t rescans, hotplug_added, hotplug_removed;
 } psre_m049_status_t;
 /* Compile with -DPSRE_M049_ENABLE_AUTOSTART=1 to enable xHCI takeover and
    one-device USB HID enumeration during boot. Default is safe/off. */
 bool psre_m049_initialize(void);
+/* What happened on each root port (shown by the on-screen diagnostics). */
+typedef enum {
+    PSRE_M049_PORT_EMPTY=0, PSRE_M049_PORT_INPUT, PSRE_M049_PORT_NOT_HID,
+    PSRE_M049_PORT_FAIL_RESET, PSRE_M049_PORT_FAIL_SLOT, PSRE_M049_PORT_FAIL_ADDRESS,
+    PSRE_M049_PORT_FAIL_CONFIG, PSRE_M049_PORT_FAIL_HID
+} psre_m049_port_result_t;
+typedef struct {
+    uint8_t result, speed_id, tries, slot;
+    uint8_t fail_stage, completion_code;     /* M018 failure stage (4 = Address Device, 5 = descriptor read) and xHCI completion code */
+    uint16_t vendor_id, product_id;
+    bool keyboard, mouse;
+} psre_m049_port_info_t;
+uint8_t psre_m049_port_count(void);
+const psre_m049_port_info_t *psre_m049_get_port_info(uint8_t port);   /* NULL when out of range */
+
+/* Hot-plug: look for newly connected ports (e.g. a wireless receiver plugged in after boot) and
+   unplugged devices. Safe to call repeatedly; returns true if a keyboard/mouse was added. */
+bool psre_m049_rescan(void);
 /* Bounded, synchronous input/event pump. Call regularly from the kernel loop. */
 bool psre_m049_poll(uint32_t timeout_ticks);
 const psre_m049_status_t *psre_m049_get_status(void);

@@ -6,6 +6,7 @@
 #include <psre/m022/interrupt.h>
 #include <psre/m025/input.h>
 #include <psre/m030/input.h>
+#include <psre/m035/shell.h>
 #include <psre/m043/process.h>
 #include <psre/m050/device_manager.h>
 #include <psre/m051/device_lifecycle.h>
@@ -18,6 +19,10 @@ static bool input_task_registered;
 static bool diagnostics_task_registered;
 static psre_m050_task_id_t diagnostics_task_id;
 static void input_task(void *context) { (void)context; (void)psre_m055_poll(1u); }
+/* Every 2 s: look for hot-plugged keyboards/mice (e.g. a wireless receiver plugged in after boot). */
+/* Every 100 ms: redraw when the second on the taskbar clock changed (the desktop is not redrawn otherwise). */
+static void clock_task(void *context) { (void)context; (void)psre_m035_refresh_clock(); }
+static void usb_rescan_task(void *context) { (void)context; (void)psre_m049_rescan(); }
 static void process_task(void *context) { (void)context; psre_m043_tick(); }
 static void device_task(void *context) { (void)context; psre_m050_device_manager_refresh(); }
 static void lifecycle_task(void *context) { (void)context; psre_m051_scan(); }
@@ -43,6 +48,8 @@ bool psre_m050_initialize(void) {
     (void)psre_m050_register(process_task,0,10u,&ignored);
     (void)psre_m050_register(device_task,0,100u,&ignored);
     (void)psre_m050_register(lifecycle_task,0,50u,&ignored);
+    (void)psre_m050_register(usb_rescan_task,0,200u,&ignored);
+    (void)psre_m050_register(clock_task,0,10u,&ignored);
     diagnostics_task_registered=psre_m050_register(diagnostics_task,0,300u,&diagnostics_task_id);
     serial_write("[M050] Cooperative kernel event loop initialized (PIT-driven).\n");
     return true;

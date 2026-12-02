@@ -66,7 +66,26 @@ static int lookup_report(uint8_t id) {
     for(uint8_t i=0;i<report_count;++i) if(reports[i].report_id==id) return (int)i;
     return -1;
 }
-static bool add_input(uint32_t usage_page,uint32_t usage_min,uint32_t usage_max,
+#define M028_MAX_USAGES 16u
+static bool relevant_usage(uint32_t page,uint32_t usage) {
+    return page==M028_USAGE_PAGE_BUTTON ||
+           (page==M028_USAGE_PAGE_GENERIC && (usage==M028_USAGE_X || usage==M028_USAGE_Y || usage==M028_USAGE_WHEEL)) ||
+           (page==M028_USAGE_PAGE_CONSUMER && usage==M028_USAGE_AC_PAN);
+}
+static bool push_field(uint32_t page,uint32_t umin,uint32_t umax,uint32_t offset,uint32_t size,uint32_t count,
+                       int32_t lmin,int32_t lmax,uint8_t flags,uint8_t report_id) {
+    if(field_count>=PSRE_M028_MAX_FIELDS) return false;
+    m028_field_t *f=&fields[field_count++];
+    f->report_id=report_id; f->usage_page=(uint16_t)page;
+    f->usage_min=(uint16_t)umin; f->usage_max=(uint16_t)(umax?umax:umin);
+    f->bit_offset=(uint16_t)offset; f->report_size=(uint8_t)size; f->report_count=(uint8_t)count;
+    f->logical_min=lmin; f->logical_max=lmax; f->flags=flags;
+    return true;
+}
+/* usages[]: explicit Usage items (X, Y, Wheel ... each element of the Input item has its own usage);
+   have_range: Usage Minimum/Maximum (buttons) - element j has usage min+j. */
+static bool add_input(uint32_t usage_page,const uint32_t *usages,uint8_t usage_n,bool have_range,
+                      uint32_t range_min,uint32_t range_max,
                       uint32_t size,uint32_t count,int32_t logical_min,
                       int32_t logical_max,uint8_t flags,uint8_t report_id,
                       bool in_mouse_collection) {
@@ -77,25 +96,23 @@ static bool add_input(uint32_t usage_page,uint32_t usage_min,uint32_t usage_max,
     uint16_t offset=reports[ri].input_bits;
     reports[ri].input_bits=(uint16_t)(offset+bits);
     if(!in_mouse_collection || (flags&1u) || !size || !count) return true;
-    bool relevant=(usage_page==M028_USAGE_PAGE_BUTTON) ||
-                  (usage_page==M028_USAGE_PAGE_GENERIC &&
-                   (usage_min==M028_USAGE_X || usage_min==M028_USAGE_Y || usage_min==M028_USAGE_WHEEL)) ||
-                  (usage_page==M028_USAGE_PAGE_CONSUMER && usage_min==M028_USAGE_AC_PAN);
-    if(!relevant) { if(in_mouse_collection && !(flags&1u)) ++st.unsupported_fields; return true; }
-    if(!(flags&2u) || (usage_page!=M028_USAGE_PAGE_BUTTON && !(flags&4u))) {
-        ++st.unsupported_fields; return true;
+    if(!(flags&2u) || (usage_page!=M028_USAGE_PAGE_BUTTON && !(flags&4u))) { ++st.unsupported_fields; return true; }
+    if(have_range) {
+        if(!relevant_usage(usage_page,range_min)) { ++st.unsupported_fields; return true; }
+        return push_field(usage_page,range_min,range_max,offset,size,count,logical_min,logical_max,flags,report_id);
     }
-    if(field_count>=PSRE_M028_MAX_FIELDS) return false;
-    m028_field_t *f=&fields[field_count++];
-    f->report_id=report_id; f->usage_page=(uint16_t)usage_page;
-    f->usage_min=(uint16_t)usage_min; f->usage_max=(uint16_t)(usage_max?usage_max:usage_min);
-    f->bit_offset=offset; f->report_size=(uint8_t)size; f->report_count=(uint8_t)count;
-    f->logical_min=logical_min; f->logical_max=logical_max; f->flags=flags;
+    if(!usage_n) { ++st.unsupported_fields; return true; }
+    for(uint32_t j=0;j<count;++j) {
+        uint32_t u=usages[j<usage_n?j:usage_n-1u];      /* fewer usages than elements: the last one repeats */
+        if(!relevant_usage(usage_page,u)) { ++st.unsupported_fields; continue; }
+        if(!push_field(usage_page,u,u,offset+j*size,size,1u,logical_min,logical_max,flags,report_id)) return false;
+    }
     return true;
 }
 static bool parse_descriptor(const uint8_t *data,uint16_t length) {
     m028_global_t g={0}, stack[M028_SPAN_STACK]; uint8_t stack_depth=0;
-    uint32_t local_usage=0, usage_min=0, usage_max=0;
+    uint32_t usages[M028_MAX_USAGES]; uint8_t usage_n=0;
+    uint32_t range_min=0, range_max=0; bool have_range=false;
     uint8_t collection_depth=0, mouse_depth=0;
     uint16_t pos=0;
     field_count=0; report_count=0;
@@ -121,30 +138,26 @@ static bool parse_descriptor(const uint8_t *data,uint16_t length) {
             else if(tag==10u) { if(stack_depth>=M028_SPAN_STACK)return false; stack[stack_depth++]=g; }
             else if(tag==11u) { if(!stack_depth)return false; g=stack[--stack_depth]; }
         } else if(type==2u) {
-            if(tag==0u) {
-                if(!usage_min) usage_min=v;
-                usage_max=v;
-                local_usage=v;
-            } else if(tag==1u) usage_min=v;
-            else if(tag==2u) usage_max=v;
+            if(tag==0u) { if(usage_n<M028_MAX_USAGES) usages[usage_n++]=v; }
+            else if(tag==1u) { range_min=v; have_range=true; }
+            else if(tag==2u) { range_max=v; have_range=true; }
         } else if(type==0u) {
             if(tag==10u) { /* Collection */
-                uint32_t u=local_usage?local_usage:usage_min;
+                uint32_t u=usage_n?usages[0]:range_min;
                 if(collection_depth==255u) return false;
-                if(g.usage_page==M028_USAGE_PAGE_GENERIC && u==0x02u) mouse_depth=(uint8_t)(collection_depth+1u);
+                if(g.usage_page==M028_USAGE_PAGE_GENERIC && u==0x02u && !mouse_depth) mouse_depth=(uint8_t)(collection_depth+1u);
                 ++collection_depth;
-                local_usage=usage_min=usage_max=0;
+                usage_n=0; have_range=false; range_min=range_max=0;
             } else if(tag==12u) { /* End Collection */
                 if(collection_depth) --collection_depth;
                 if(mouse_depth>collection_depth) mouse_depth=0;
-                local_usage=usage_min=usage_max=0;
+                usage_n=0; have_range=false; range_min=range_max=0;
             } else if(tag==8u) { /* Input */
-                if(!add_input(g.usage_page,usage_min?usage_min:local_usage,
-                              usage_max?usage_max:(local_usage?local_usage:usage_min),
+                if(!add_input(g.usage_page,usages,usage_n,have_range,range_min,range_max,
                               g.report_size,g.report_count,g.logical_min,g.logical_max,
                               (uint8_t)v,g.report_id,mouse_depth!=0u)) return false;
-                local_usage=usage_min=usage_max=0;
-            } else if(tag==9u || tag==11u) local_usage=usage_min=usage_max=0;
+                usage_n=0; have_range=false; range_min=range_max=0;
+            } else if(tag==9u || tag==11u) { usage_n=0; have_range=false; range_min=range_max=0; }
         }
     }
     if(collection_depth || stack_depth || !report_count || !field_count) return false;
@@ -159,39 +172,61 @@ static int16_t clamp_i16(int32_t v) { if(v>32767)return 32767; if(v< -32768)retu
 static int8_t clamp_i8(int32_t v) { if(v>127)return 127; if(v< -128)return -128; return (int8_t)v; }
 static void signed8(int8_t v) { if(v<0){serial_write_char('-');dec((uint8_t)(-(int16_t)v));}else dec((uint8_t)v); }
 
+static bool report_has_fields(uint8_t id) {
+    for(uint8_t i=0;i<field_count;++i) if(fields[i].report_id==id) return true;
+    return false;
+}
+/* Try one HID interface as the mouse. Returns true when it is initialized. */
+static bool try_interface(const psre_m021_hid_interface_t *it) {
+    st=(psre_m028_status_t){0}; field_count=report_count=0;
+    if(!psre_m018_control_in(0x81u,6u,(uint16_t)((M028_DESC_REPORT<<8)|0u),it->interface_number,
+                             it->report_descriptor_length,descriptor,sizeof(descriptor))) {
+        ++st.descriptor_errors; serial_write("[M028] GET_DESCRIPTOR(Report) failed.\n"); return false;
+    }
+    st.descriptor_length=it->report_descriptor_length;
+    if(!parse_descriptor(descriptor,st.descriptor_length)) { ++st.descriptor_errors; serial_write("[M028] Report Descriptor parse failed or exceeded limits.\n"); return false; }
+    /* Only the reports that carry mouse fields must fit the endpoint; other report IDs on the same
+       interface (consumer/vendor) are ignored at run time. */
+    for(uint8_t i=0;i<report_count;++i) {
+        if(!report_has_fields(reports[i].report_id)) continue;
+        uint16_t bytes=(uint16_t)((reports[i].input_bits+7u)/8u);
+        if(st.has_report_ids) ++bytes;
+        if(bytes>it->max_packet_size) { ++st.descriptor_errors; serial_write("[M028] Parsed input report exceeds endpoint maximum packet size.\n"); return false; }
+    }
+    if(it->subclass==1u) {
+        /* Report protocol is the default after reset; a device that STALLs SET_PROTOCOL is still usable. */
+        if(!psre_m018_control_no_data(0x21u,0x0Bu,1u,it->interface_number))
+            serial_write("[M028] SET_PROTOCOL(Report) not accepted; continuing with the default protocol.\n");
+    }
+    st.interface_number=it->interface_number; st.endpoint_address=it->interrupt_in_endpoint;
+    st.max_packet_size=it->max_packet_size; st.interval=it->interval;
+    if(!st.max_packet_size || st.max_packet_size>1024u || !st.interval) return false;
+    st.report_protocol=true; st.initialized=true;
+    return true;
+}
 bool psre_m028_initialize(void) {
     st=(psre_m028_status_t){0}; field_count=report_count=0;
     const psre_m021_status_t *hid=psre_m021_get_status();
     const psre_m018_status_t *dev=psre_m018_get_status();
     if(!hid||!hid->success||!dev||!dev->address_assigned) { serial_write("[M028] M018 enumeration and M021 HID probe are required.\n"); return false; }
-    const psre_m021_hid_interface_t *chosen=0;
+    bool candidate=false;
     for(uint8_t i=0;i<hid->hid_interface_count;++i) {
         const psre_m021_hid_interface_t *it=&hid->interfaces[i];
-        if(it->present && it->kind==PSRE_HID_DEVICE_MOUSE && it->interrupt_in_endpoint && it->report_descriptor_length<=PSRE_M028_MAX_REPORT_DESCRIPTOR) { chosen=it; break; }
-    }
-    if(!chosen) { serial_write("[M028] No dedicated HID mouse interface found; composite keyboard+mouse interfaces are not yet supported.\n"); return false; }
-    if(!psre_m018_control_in(0x81u,6u,(uint16_t)((M028_DESC_REPORT<<8)|0u),chosen->interface_number,
-                             chosen->report_descriptor_length,descriptor,sizeof(descriptor))) {
-        ++st.descriptor_errors; serial_write("[M028] GET_DESCRIPTOR(Report) failed.\n"); return false;
-    }
-    st.descriptor_length=chosen->report_descriptor_length;
-    if(!parse_descriptor(descriptor,st.descriptor_length)) { ++st.descriptor_errors; serial_write("[M028] Report Descriptor parse failed or exceeded limits.\n"); return false; }
-    for(uint8_t i=0;i<report_count;++i) {
-        uint16_t bytes=(uint16_t)((reports[i].input_bits+7u)/8u);
-        if(st.has_report_ids) ++bytes;
-        if(bytes>chosen->max_packet_size) { ++st.descriptor_errors; serial_write("[M028] Parsed input report exceeds endpoint maximum packet size.\n"); return false; }
-    }
-    if(chosen->subclass==1u) {
-        if(!psre_m018_control_no_data(0x21u,0x0Bu,1u,chosen->interface_number)) {
-            serial_write("[M028] SET_PROTOCOL(Report) failed.\n"); return false;
+        if(!it->present || !it->interrupt_in_endpoint || it->report_descriptor_length>PSRE_M028_MAX_REPORT_DESCRIPTOR) continue;
+        /* Any interface with a Mouse application collection qualifies: dedicated mouse interfaces and
+           multi-function ones (mouse + consumer/keyboard report IDs, typical for wireless receivers). */
+        bool mouse=(it->kind==PSRE_HID_DEVICE_MOUSE||it->kind==PSRE_HID_DEVICE_KEYBOARD_MOUSE);
+        for(uint8_t r=0;r<it->report_id_count&&!mouse;++r) mouse=it->report_ids[r].has_mouse;
+        if(!mouse) continue;
+        candidate=true;
+        if(try_interface(it)) {
+            serial_write("[M028] HID Report Protocol mouse initialized (wheel + buttons 1..8 where described).\n");
+            return true;
         }
     }
-    st.interface_number=chosen->interface_number; st.endpoint_address=chosen->interrupt_in_endpoint;
-    st.max_packet_size=chosen->max_packet_size; st.interval=chosen->interval;
-    if(!st.max_packet_size || st.max_packet_size>1024u || !st.interval) return false;
-    st.report_protocol=true; st.initialized=true;
-    serial_write("[M028] HID Report Protocol mouse initialized (wheel + buttons 1..8 where described).\n");
-    return true;
+    if(!candidate) serial_write("[M028] No HID interface with a mouse collection found.\n");
+    st=(psre_m028_status_t){0}; field_count=report_count=0;
+    return false;
 }
 
 bool psre_m028_process_report(const uint8_t *r,uint16_t n) {
@@ -200,6 +235,7 @@ bool psre_m028_process_report(const uint8_t *r,uint16_t n) {
     if(st.has_report_ids) { id=r[0]; payload=&r[1]; --payload_len; }
     int ri=lookup_report(id);
     if(ri<0) { ++st.malformed_reports; return false; }
+    if(!report_has_fields(id)) { ++st.ignored_reports; return false; }   /* consumer/vendor report on the same interface */
     uint16_t required=(uint16_t)((reports[ri].input_bits+7u)/8u);
     if(payload_len<required) { ++st.malformed_reports; return false; }
     int32_t x=0,y=0,wheel=0,pan=0; uint8_t buttons=0;
@@ -230,5 +266,5 @@ void psre_m028_report(void) {
     serial_write(" dy="); dec((uint16_t)st.delta_y); serial_write(" wheel="); signed8(st.wheel);
     serial_write(" pan="); signed8(st.horizontal_wheel); serial_write(" reports="); dec(st.reports);
     serial_write(" malformed="); dec(st.malformed_reports); serial_write(" descriptor-errors="); dec(st.descriptor_errors);
-    serial_write(" fields="); dec(field_count); serial_write(" unsupported-fields="); dec(st.unsupported_fields); serial_write("\n");
+    serial_write(" ignored="); dec(st.ignored_reports); serial_write(" fields="); dec(field_count); serial_write(" unsupported-fields="); dec(st.unsupported_fields); serial_write("\n");
 }

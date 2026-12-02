@@ -4,6 +4,7 @@
 #include <psre/m032/graphics.h>
 #include <psre/m033/font.h>
 #include <psre/m034/window.h>
+#include <psre/m062/ui3d.h>
 #include <psre/serial.h>
 #include <psre/version.h>
 
@@ -324,8 +325,8 @@ static bool scrollbar_mouse(const psre_input_event_t *e){
     return true;
 }
 static bool sb_button(int32_t x,int32_t y,bool up,bool active){
-    psre_m032_color_t ink=active?rgb(205,215,230):rgb(95,105,120);
-    bool ok=psre_m032_fill_rect(x,y,SB_W,SB_W,active?rgb(55,66,84):rgb(38,45,57));
+    psre_m032_color_t ink=active?rgb(236,242,250):rgb(120,130,145);
+    bool ok=psre_m062_button(x,y,SB_W,SB_W,rgb(70,88,114),active?PSRE_M062_BTN_NORMAL:PSRE_M062_BTN_DISABLED);
     int32_t cx=x+SB_W/2;
     for(int32_t i=0;i<4;++i){                       /* small triangle, 1..7 px wide */
         int32_t half=up?i:3-i;
@@ -373,13 +374,15 @@ bool psre_m061_render(void){
     }
     /* ---- scroll bar ---- */
     const psre_m061_scrollbar_t *sb=&g.sb;
-    ok=psre_m032_fill_rect(sb->x,sb->y,sb->w,sb->h,rgb(26,32,42))&&ok;
-    ok=psre_m032_draw_line(sb->x,sb->y,sb->x,sb->y+sb->h-1,rgb(55,66,82))&&ok;
+    ok=psre_m062_inset(sb->x,sb->y,sb->w,sb->h,rgb(22,28,38))&&ok;                  /* recessed track */
     ok=sb_button(sb->x,sb->up_y,true,T.scroll<sb->max_scroll)&&ok;
     ok=sb_button(sb->x,sb->down_y,false,T.scroll>0u)&&ok;
-    psre_m032_color_t tc=T.sb_drag?rgb(140,160,190):rgb(95,112,135);
-    ok=psre_m032_fill_rect(sb->x+2,sb->thumb_y,sb->w-4,sb->thumb_h,tc)&&ok;
-    ok=psre_m032_fill_rect(sb->x+2,sb->thumb_y,sb->w-4,1,rgb(150,170,198))&&ok;
+    ok=psre_m062_button(sb->x+1,sb->thumb_y,sb->w-2,sb->thumb_h,rgb(92,116,150),
+                        T.sb_drag?PSRE_M062_BTN_PRESSED:PSRE_M062_BTN_NORMAL)&&ok;   /* raised thumb */
+    if(sb->thumb_h>=22){                                                              /* grip lines */
+        int32_t gy=sb->thumb_y+sb->thumb_h/2-3;
+        for(int32_t i=0;i<3;++i) ok=psre_m062_blend(sb->x+4,gy+i*3,sb->w-8,1,rgb(255,255,255),90)&&ok;
+    }
     if(T.scroll)ok=draw_text("[scrolled - type to return]",sb->x-27*CELL_W,g.by+2,26*CELL_W,rgb(230,200,90))&&ok;
     return ok;
 }
