@@ -264,9 +264,11 @@ bool psre_m049_poll(uint32_t timeout_ticks) {
     psre_input_event_t event;
     bool dispatched=false;
     while (psre_m030_next_event(&event)) {
-        /* M034 receives this event through its synchronous M030 subscription.
-           Dispatch only the shell layer here to avoid duplicate WM actions. */
-        (void)psre_m035_handle_event(&event);
+        /* M034 (window manager) and M035 (shell) both receive every event through their
+           synchronous M030 subscriptions while psre_m030_poll() routes it. This loop only drains
+           M030's independent FIFO so it cannot fill up. Handling the event here as well made the
+           shell see each click twice: the PSRE Start button toggled its menu open and straight
+           back closed, so clicking it appeared to do nothing. */
         ++st.events_dispatched;
         dispatched=true;
     }
