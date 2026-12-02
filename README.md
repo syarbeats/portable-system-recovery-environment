@@ -1,16 +1,18 @@
-PSRE — Portable System Recovery Environment
+#PSRE — Portable System Recovery Environment
 
 Integrated Build 4.9.15 — M001–M058
 
 PSRE is a freestanding, x86_64 recovery operating environment that provides read-only storage access, FAT32 filesystem recovery tools, USB and HID support, and a graphical desktop for diagnosing and recovering data from storage devices. It is designed to run as a bootable ISO in UEFI or BIOS environments and can be tested directly in QEMU. This project is a way to learn how an operating system works, especially since operating systems are often considered one of the least favorite subjects among Informatics students. I am motivated to develop this project to help students learn about operating systems and bridge the gap between the theoretical knowledge they gain in college and its practical implementation through real-world coding.
-image
 
-    x86_64, UEFI/Limine boot
-    C kernel core and C++ subsystem foundation
-    Framebuffer desktop with serial fallback
-    Cumulative recovery, storage, USB/xHCI, HID, GUI, and diagnostics milestones M001–M058
+<img width="1036" height="843" alt="image" src="https://github.com/user-attachments/assets/c93a5dc8-80c6-4cc2-beca-543d943bfe9f" />
 
-Build
+
+1.x86_64, UEFI/Limine boot
+2.C kernel core and C++ subsystem foundation
+3.Framebuffer desktop with serial fallback
+4.Cumulative recovery, storage, USB/xHCI, HID, GUI, and diagnostics milestones M001–M058
+
+##Build
 
 Requires x86_64-elf-gcc, x86_64-elf-g++, GNU binutils, NASM, Limine binaries, and xorriso.
 
@@ -19,7 +21,7 @@ make iso
 make run
 make test-m058
 
-Creating a Virtual Disk
+##Creating a Virtual Disk
 
 PSRE supports IDE ATA PIO disks containing a FAT32 volume. Use a raw disk image because the Makefile attaches the disk with format=raw,if=ide. The volume can be placed directly at LBA 0 (superfloppy) or within an MBR FAT32 partition.
 
