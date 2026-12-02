@@ -13,7 +13,7 @@ typedef struct {
     bool initialized;
     uint8_t window_count;
     psre_m034_window_id_t focused_window;
-    uint32_t events_received, redraws, windows_created, windows_destroyed;
+    uint32_t events_received, redraws, windows_created, windows_destroyed, draw_warnings;
     int32_t cursor_x, cursor_y;
     bool dragging;
 } psre_m034_status_t;

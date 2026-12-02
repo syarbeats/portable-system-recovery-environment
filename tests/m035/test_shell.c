@@ -11,6 +11,7 @@
 #include <psre/m033/font.h>
 #include <psre/m003/pit.h>
 #include <psre/serial.h>
+#include "../common/m062_stub.h"
 
 static psre_m031_framebuffer_t fb;
 static psre_m030_status_t input_status;
@@ -49,7 +50,8 @@ bool psre_m032_draw_bitmap(int32_t x,int32_t y,const psre_m032_bitmap_t *b){(voi
 bool psre_m032_clip_rect(psre_m032_rect_t *r){return r!=0;}
 
 bool psre_m033_draw_string(const char *s,const psre_m033_text_style_t *st){assert(s&&st);++draws;return true;}
-uint64_t psre_pit_ticks(void){return 123400u;}
+static uint64_t fake_ticks=123400u;
+uint64_t psre_pit_ticks(void){return fake_ticks;}
 void serial_write(const char *s){(void)s;}
 void serial_write_char(char c){(void)c;}
 
@@ -57,7 +59,15 @@ const psre_m034_status_t *psre_m034_get_status(void){return &wm_status;}
 static psre_m034_desktop_painter_t saved_overlay;
 bool psre_m034_set_desktop_painter(psre_m034_desktop_painter_t p){saved_painter=p;return p!=0;}
 bool psre_m034_set_overlay_painter(psre_m034_desktop_painter_t p){saved_overlay=p;return p!=0;}
-bool psre_m034_render(void){++draws;if(saved_painter)(void)saved_painter();if(saved_overlay)(void)saved_overlay();return true;}
+static bool render_result=true; static unsigned render_calls;
+bool psre_m034_render(void){++draws;++render_calls;if(saved_painter)(void)saved_painter();if(saved_overlay)(void)saved_overlay();return render_result;}
+#include <psre/m067/diag.h>
+static bool diag_visible_flag; static int diag_toggles, diag_hides;
+void psre_m067_toggle(void){++diag_toggles;diag_visible_flag=!diag_visible_flag;}
+void psre_m067_hide(void){++diag_hides;diag_visible_flag=false;}
+bool psre_m067_visible(void){return diag_visible_flag;}
+bool psre_m067_render(void){return true;}
+bool psre_m067_hit_title(int32_t x,int32_t y){(void)x;(void)y;return diag_visible_flag&&x>=100&&x<200&&y>=34&&y<56;}
 /* M061 terminal is covered by tests/m061 */
 bool psre_m061_open(psre_m036_app_id_t a){(void)a;return true;}
 bool psre_m061_on_event(psre_m036_app_id_t a,const psre_input_event_t *e,void *s){(void)a;(void)e;(void)s;return false;}
@@ -76,7 +86,9 @@ static void send(psre_input_event_t e){assert(saved_callback);saved_callback(&e,
 int main(void){
     fb=(psre_m031_framebuffer_t){.available=true,.width=800,.height=600,.pitch=3200,.bytes_per_pixel=4};
     input_status.initialized=true;wm_status.initialized=true;
-    assert(psre_m035_initialize());
+    render_result=false;                        /* the first render reports a drawing hiccup ... */
+    assert(psre_m035_initialize());             /* ... which must NOT make GUI initialization fail (M049 relies on it) */
+    render_result=true;
     assert(saved_callback && saved_painter);
     assert(psre_m035_get_status()->initialized);
     assert(ui_large_flag);                      /* desktop switches the UI text to the large size */
@@ -136,6 +148,23 @@ int main(void){
     wm_status.cursor_x=180; wm_status.cursor_y=580;
     send(mouse_down);
     assert(psre_m035_get_status()->app_launches==10);
+    /* the taskbar clock keeps running without input: redraw only when the displayed second changes */
+    {   (void)psre_m035_render();                          /* shows second 1234 */
+        unsigned r0=render_calls;
+        assert(!psre_m035_refresh_clock() && render_calls==r0);                  /* same second: nothing to do */
+        fake_ticks+=40u; assert(!psre_m035_refresh_clock() && render_calls==r0); /* still 1234 */
+        fake_ticks+=100u; assert(psre_m035_refresh_clock() && render_calls==r0+1u);   /* 1235: redrawn */
+        assert(!psre_m035_refresh_clock() && render_calls==r0+1u);                    /* and only once */
+        fake_ticks+=1000u; assert(psre_m035_refresh_clock() && render_calls==r0+2u);  /* many seconds later: one redraw */
+    }
+    /* diagnostics panel keys/mouse: F12 toggles, Esc closes, clicking the title closes */
+    {   psre_input_event_t f12={.type=PSRE_INPUT_KEY_DOWN,.device=PSRE_INPUT_DEVICE_KEYBOARD,.code=0x45};
+        send(f12); assert(diag_toggles==1 && diag_visible_flag);
+        psre_input_event_t esc={.type=PSRE_INPUT_KEY_DOWN,.device=PSRE_INPUT_DEVICE_KEYBOARD,.code=0x29};
+        send(esc); assert(diag_hides==1 && !diag_visible_flag);
+        send(f12); assert(diag_visible_flag);
+        wm_status.cursor_x=150; wm_status.cursor_y=40; send(mouse_down); assert(diag_hides==2 && !diag_visible_flag);
+    }
     assert(draws>0);
     puts("M035 GUI shell host tests: PASS");
     return 0;

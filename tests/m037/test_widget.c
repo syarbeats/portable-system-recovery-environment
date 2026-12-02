@@ -4,6 +4,9 @@
 #include <psre/m037/widget.h>
 #include <psre/m033/font.h>
 #include <psre/m029/layout.h>
+#define M062_STUB_USE_M032 1
+#include "../common/m062_stub.h"
+bool psre_m033_ui_large(void){return false;}   /* classic metrics in these tests */
 static psre_m030_status_t in;static unsigned fills,rects,lines,texts,actions;
 const psre_m030_status_t*psre_m030_get_status(void){return &in;}
 bool psre_m032_fill_rect(int32_t x,int32_t y,int32_t w,int32_t h,psre_m032_color_t c){(void)x;(void)y;(void)w;(void)h;(void)c;++fills;return true;}

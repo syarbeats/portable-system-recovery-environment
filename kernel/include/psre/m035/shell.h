@@ -24,6 +24,10 @@ typedef struct {
 
 bool psre_m035_initialize(void);
 bool psre_m035_render(void);
+/* Redraw the desktop if the second shown by the taskbar clock has changed. The desktop is otherwise only
+   redrawn on input events, so without this the clock stopped whenever the mouse was not moved.
+   Returns true if a redraw was done. */
+bool psre_m035_refresh_clock(void);
 bool psre_m035_draw_desktop(void);
 bool psre_m035_handle_event(const psre_input_event_t *event);
 bool psre_m035_launch_app(psre_m035_app_t app);

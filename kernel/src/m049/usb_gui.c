@@ -2,10 +2,12 @@
 #include <psre/m015/xhci_init.h>
 #include <psre/m016/usb_ports.h>
 #include <psre/m017/usb_enum.h>
+#include <psre/m003/pit.h>
 #include <psre/m018/usb_enumerate.h>
 #include <psre/m019/usb_config.h>
 #include <psre/m020/usb_device.h>
 #include <psre/m021/hid.h>
+#include <psre/m022/interrupt.h>
 #include <psre/m025/input.h>
 #include <psre/m030/input.h>
 #include <psre/m031/framebuffer.h>
@@ -13,6 +15,7 @@
 #include <psre/m035/shell.h>
 #include <psre/serial.h>
 #include <psre/m054/boot_ui.h>
+#include <psre/m068/ps2.h>
 
 #ifndef PSRE_M049_ENABLE_AUTOSTART
 #define PSRE_M049_ENABLE_AUTOSTART 1
@@ -20,6 +23,108 @@
 #define M049_MAX_PORTS 64u
 #define M049_POLL_TIMEOUT_TICKS 1u
 static psre_m049_status_t st;
+static uint8_t port_state[M049_MAX_PORTS+1u];   /* 1: this connection was already examined */
+static uint8_t port_slot[M049_MAX_PORTS+1u];    /* xHCI slot whose keyboard/mouse we are using, 0 = none */
+static uint8_t port_limit(void) {
+    const psre_m015_status_t *hc = psre_m015_get_status();
+    if (!hc || !hc->max_ports) return 0;
+    return hc->max_ports > M049_MAX_PORTS ? M049_MAX_PORTS : (uint8_t)hc->max_ports;
+}
+static void step(bool boot, const char *text, const char *state) {
+    if (boot) psre_m054_boot_ui_step(text, state);   /* the boot log must not be drawn over a running desktop */
+}
+static psre_m049_port_info_t port_info[M049_MAX_PORTS+1u];
+#define M049_MAX_TRIES 4u
+static void delay_ticks(uint32_t ticks) {
+    uint64_t start = psre_pit_ticks();
+    while (psre_pit_ticks() - start < ticks) __asm__ volatile("pause");
+}
+uint8_t psre_m049_port_count(void) { return port_limit(); }
+const psre_m049_port_info_t *psre_m049_get_port_info(uint8_t port) {
+    return (port >= 1u && port <= M049_MAX_PORTS) ? &port_info[port] : 0;
+}
+/* One enumeration attempt of the device on a root port. */
+static psre_m049_port_result_t enumerate_once(uint8_t port, bool boot, bool *contributed) {
+    *contributed = false;
+    ++st.ports_examined;
+    if (!psre_m016_reset_port(port)) return PSRE_M049_PORT_FAIL_RESET;
+    delay_ticks(2);                                   /* USB reset recovery time (>= 10 ms) */
+    step(boot, "USB device detected; resetting port", "OK");
+    st.stage = PSRE_M049_STAGE_SLOT;
+    if (!psre_m017_enable_slot(port)) { ++st.enumeration_failures; step(boot, "Enable Slot command", "WARN"); return PSRE_M049_PORT_FAIL_SLOT; }
+    step(boot, "Enable Slot command", "OK");
+    st.stage = PSRE_M049_STAGE_ADDRESS;
+    if (!psre_m018_enumerate(port)) { ++st.enumeration_failures; step(boot, "USB Address Device / descriptor", "WARN"); return PSRE_M049_PORT_FAIL_ADDRESS; }
+    step(boot, "USB Address Device / descriptor", "OK");
+    uint8_t slot = psre_m018_get_status()->slot_id;
+    st.selected_port = port; st.device_enumerated = true;
+    st.stage = PSRE_M049_STAGE_CONFIG;
+    step(boot, "Reading USB configuration descriptors", "INFO");
+    if (!psre_m019_read_configuration() || !psre_m020_activate_configuration()) {
+        ++st.enumeration_failures; step(boot, "USB configuration", "WARN"); st.device_enumerated = false; return PSRE_M049_PORT_FAIL_CONFIG;
+    }
+    st.configuration_ready = true;
+    step(boot, "USB configuration activated", "OK");
+    st.stage = PSRE_M049_STAGE_HID;
+    step(boot, "Probing USB HID interface", "INFO");
+    if (!psre_m021_probe_hid()) {
+        ++st.enumeration_failures; step(boot, "USB device is not HID", "WARN");
+        st.device_enumerated = false; st.configuration_ready = false;
+        const psre_m019_status_t *cfg = psre_m019_get_status();
+        bool has_hid = false;
+        for (uint8_t i = 0; cfg && i < cfg->interface_count; ++i) if (cfg->interfaces[i].class_code == 3u) has_hid = true;
+        return has_hid ? PSRE_M049_PORT_FAIL_HID : PSRE_M049_PORT_NOT_HID;   /* HID but unreadable: worth retrying */
+    }
+    /* Register this device's keyboard/mouse endpoint(s) now, while M018/M021 still describe it. */
+    st.hid_ready = true;
+    const psre_m025_status_t *before = psre_m025_get_status();
+    bool had_k = before && before->keyboard_active, had_m = before && before->mouse_active;
+    (void)psre_m025_add_device();
+    const psre_m025_status_t *after = psre_m025_get_status();
+    bool nk = after && after->keyboard_active && !had_k, nm = after && after->mouse_active && !had_m;
+    if (nk || nm) {
+        *contributed = true; port_slot[port] = slot;
+        port_info[port].keyboard = nk; port_info[port].mouse = nm;
+        return PSRE_M049_PORT_INPUT;
+    }
+    return PSRE_M049_PORT_NOT_HID;                    /* a HID device we have no use for (e.g. a second keyboard) */
+}
+/* Examine a connected port: up to two quick attempts with a pause in between (low-speed devices often fail the
+   first transaction after reset); transient failures are retried by later rescans, up to M049_MAX_TRIES. */
+static bool examine_port(uint8_t port, bool boot) {
+    psre_m049_port_info_t *info = &port_info[port];
+    bool contributed = false;
+    for (uint8_t attempt = 0; attempt < 2u; ++attempt) {
+        ++info->tries;
+        bool c = false;
+        psre_m049_port_result_t r = enumerate_once(port, boot && attempt == 0u, &c);
+        info->result = (uint8_t)r;
+        info->fail_stage = 0; info->completion_code = 0;
+        if (r >= PSRE_M049_PORT_FAIL_RESET) {
+            if (r == PSRE_M049_PORT_FAIL_SLOT) {
+                const psre_m017_status_t *e = psre_m017_get_status();
+                if (e) info->completion_code = e->completion_code;
+            } else {
+                const psre_m018_status_t *d = psre_m018_get_status();
+                if (d) { info->fail_stage = (uint8_t)d->failure_stage; info->completion_code = d->completion_code; }
+            }
+        }
+        if (r != PSRE_M049_PORT_FAIL_RESET && r != PSRE_M049_PORT_FAIL_SLOT) {
+            const psre_m018_status_t *d = psre_m018_get_status();
+            if (d) { info->speed_id = d->speed_id; info->slot = d->slot_id; if (d->descriptor_read) { info->vendor_id = d->vendor_id; info->product_id = d->product_id; } }
+        }
+        if (c) { contributed = true; break; }
+        if (r == PSRE_M049_PORT_NOT_HID) break;
+        delay_ticks(10);                              /* 100 ms before the next attempt */
+    }
+    bool final = contributed || info->result == PSRE_M049_PORT_NOT_HID || info->tries >= M049_MAX_TRIES;
+    port_state[port] = final ? 1u : 0u;
+    return contributed;
+}
+static bool port_connected(uint8_t port) {
+    uint32_t sc = 0;
+    return psre_m016_read_port_status(port, &sc) && (sc & 1u);
+}
 
 bool psre_m049_initialize(void) {
     if (st.attempted) return st.initialized;
@@ -42,45 +147,41 @@ bool psre_m049_initialize(void) {
     }
     st.controller_ready = true;
     psre_m054_boot_ui_step("USB host controller ready", "OK");
-    const psre_m015_status_t *hc = psre_m015_get_status();
-    if (!hc || !hc->max_ports) { st.stage=PSRE_M049_STAGE_FAILED; return false; }
-    uint8_t limit = hc->max_ports > M049_MAX_PORTS ? M049_MAX_PORTS : (uint8_t)hc->max_ports;
+    uint8_t limit = port_limit();
+    if (!limit) { st.stage=PSRE_M049_STAGE_FAILED; return false; }
     bool enumerated = false;
     st.stage = PSRE_M049_STAGE_PORT;
     psre_m054_boot_ui_step("Scanning USB root ports", "INFO");
-    /* Try each connected port until one yields a working HID device. A non-HID
-       device (flash drive, hub) on a lower port no longer blocks the keyboard/mouse. */
+    /* Try each connected port until keyboard and mouse are found. A non-HID device (flash drive)
+       on a lower port does not block them; a wireless receiver may provide both. */
     for (uint8_t port=1; port<=limit; ++port) {
-        ++st.ports_examined;
-        if (!psre_m016_reset_port(port)) continue;
-        psre_m054_boot_ui_step("USB device detected; resetting port", "OK");
-        st.stage = PSRE_M049_STAGE_SLOT;
-        if (!psre_m017_enable_slot(port)) { ++st.enumeration_failures; psre_m054_boot_ui_step("Enable Slot command", "WARN"); continue; }
-        psre_m054_boot_ui_step("Enable Slot command", "OK");
-        st.stage = PSRE_M049_STAGE_ADDRESS;
-        if (!psre_m018_enumerate(port)) { ++st.enumeration_failures; psre_m054_boot_ui_step("USB Address Device / descriptor", "WARN"); continue; }
-        psre_m054_boot_ui_step("USB Address Device / descriptor", "OK");
-        st.selected_port = port; st.device_enumerated = true;
-        st.stage = PSRE_M049_STAGE_CONFIG;
-        psre_m054_boot_ui_step("Reading USB configuration descriptors", "INFO");
-        if (!psre_m019_read_configuration() || !psre_m020_activate_configuration()) {
-            ++st.enumeration_failures; psre_m054_boot_ui_step("USB configuration", "WARN"); st.device_enumerated = false; continue;
-        }
-        st.configuration_ready=true;
-        psre_m054_boot_ui_step("USB configuration activated", "OK");
-        st.stage=PSRE_M049_STAGE_HID;
-        psre_m054_boot_ui_step("Probing USB HID interface", "INFO");
-        if (!psre_m021_probe_hid()) {
-            ++st.enumeration_failures; psre_m054_boot_ui_step("USB device is not HID", "WARN");
-            st.device_enumerated = false; st.configuration_ready = false; continue;
-        }
-        /* Register this device's keyboard/mouse endpoint(s) now, while M018/M021 still
-           describe it, then keep scanning for the other device (QEMU/real PCs usually
-           expose keyboard and mouse as separate USB devices). */
-        st.hid_ready = true;
-        if (psre_m025_add_device()) enumerated = true;
+        if (!port_connected(port)) continue;
+        if (examine_port(port, true)) enumerated = true;
         const psre_m025_status_t *got = psre_m025_get_status();
         if (got && got->keyboard_active && got->mouse_active) break;
+    }
+    {
+        const psre_m025_status_t *got = psre_m025_get_status();
+        bool k = got && got->keyboard_active, m = got && got->mouse_active;
+        psre_m054_boot_ui_step(k ? "USB keyboard detected" : "USB keyboard not found", k ? "OK" : "WARN");
+        psre_m054_boot_ui_step(m ? "USB mouse detected" : "USB mouse not found (plug it in: ports are rescanned)", m ? "OK" : "WARN");
+    }
+    /* Fallback: a PC whose keyboard/mouse (or touchpad) is not USB, or whose USB devices were not found. */
+    {
+        const psre_m025_status_t *got = psre_m025_get_status();
+        bool k = got && got->keyboard_active, m = got && got->mouse_active;
+        if (!k || !m) {
+            psre_m054_boot_ui_step("Checking PS/2 keyboard and mouse", "INFO");
+            bool p = psre_m068_initialize();
+            const psre_m068_status_t *ps = psre_m068_get_status();
+            if (p) {
+                if (ps->keyboard_present) psre_m054_boot_ui_step("PS/2 keyboard detected", "OK");
+                if (ps->mouse_present) psre_m054_boot_ui_step("PS/2 mouse detected", "OK");
+                enumerated = true;
+            } else {
+                psre_m054_boot_ui_step("No PS/2 keyboard or mouse found", "WARN");
+            }
+        }
     }
     if (!enumerated) {
         serial_write("[M049] No USB HID device could be enumerated; continuing with graphical headless desktop.\n");
@@ -97,8 +198,8 @@ bool psre_m049_initialize(void) {
         st.stage=PSRE_M049_STAGE_FAILED; return false;
     }
     const psre_m025_status_t *in=psre_m025_get_status();
-    st.keyboard_ready=in && in->keyboard_active;
-    st.mouse_ready=in && in->mouse_active;
+    st.keyboard_ready=in && (in->keyboard_active||in->external_keyboard);
+    st.mouse_ready=in && (in->mouse_active||in->external_mouse);
     st.input_ready=true;
     psre_m054_boot_ui_step("Keyboard and mouse input router ready", "OK");
     st.stage=PSRE_M049_STAGE_GUI;
@@ -112,6 +213,48 @@ bool psre_m049_initialize(void) {
     serial_write("[M049] USB HID input and PSRE desktop are ready.\n");
     return true;
 #endif
+}
+
+/* Hot-plug support ---------------------------------------------------------- */
+static void finish_bringup(void) {
+    const psre_m025_status_t *in = psre_m025_get_status();
+    st.keyboard_ready = in && (in->keyboard_active||in->external_keyboard);
+    st.mouse_ready = in && (in->mouse_active||in->external_mouse);
+    if (st.initialized) return;
+    /* Desktop was started without input (headless): attach the new source to the existing router. */
+    const psre_m035_status_t *gui = psre_m035_get_status();
+    if (in && in->initialized && gui && gui->initialized && psre_m030_attach_source()) {
+        st.input_ready = true; st.gui_ready = true; st.initialized = true; st.stage = PSRE_M049_STAGE_READY;
+        serial_write("[M049] USB input attached to the running desktop.\n");
+    }
+}
+bool psre_m049_rescan(void) {
+    if (!st.controller_ready) return false;
+    ++st.rescans;
+    uint8_t limit = port_limit();
+    bool added = false;
+    for (uint8_t port=1; port<=limit; ++port) {
+        uint32_t sc = 0;
+        if (!psre_m016_read_port_status(port, &sc)) continue;
+        if (!(sc & 1u)) {                                       /* nothing connected */
+            if (port_slot[port]) {                              /* ... but there was a device we used */
+                psre_m025_remove_slot(port_slot[port]);
+                psre_m022_remove_slot(port_slot[port]);
+                (void)psre_m017_disable_slot(port_slot[port]);
+                ++st.hotplug_removed;
+                serial_write("[M049] USB input device unplugged.\n");
+            }
+            port_state[port] = 0; port_slot[port] = 0; port_info[port] = (psre_m049_port_info_t){0};
+            continue;
+        }
+        if (port_state[port]) continue;                         /* this connection was already examined */
+        const psre_m025_status_t *in = psre_m025_get_status();
+        if (in && in->keyboard_active && in->mouse_active) continue;   /* nothing more to look for */
+        if (examine_port(port, false)) { added = true; ++st.hotplug_added; }
+    }
+    if (added) finish_bringup();
+    else { const psre_m025_status_t *in = psre_m025_get_status(); st.keyboard_ready = in && (in->keyboard_active||in->external_keyboard); st.mouse_ready = in && (in->mouse_active||in->external_mouse); }
+    return added;
 }
 
 bool psre_m049_poll(uint32_t timeout_ticks) {

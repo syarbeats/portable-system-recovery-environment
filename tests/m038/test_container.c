@@ -5,6 +5,9 @@
 #include <psre/m034/window.h>
 #include <psre/m032/graphics.h>
 #include <psre/m033/font.h>
+#define M062_STUB_USE_M032 1
+#include "../common/m062_stub.h"
+bool psre_m033_ui_large(void){return false;}   /* classic metrics in these tests */
 static psre_m034_status_t wm;
 static psre_m034_window_info_t windows[2];
 static psre_m036_app_info_t apps[2];

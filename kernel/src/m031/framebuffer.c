@@ -78,9 +78,14 @@ static uint32_t channel_value(uint8_t value, uint8_t size, uint8_t shift) {
 static uint8_t *g_back;
 static bool g_dirty;
 static uint64_t g_dirty_y0, g_dirty_y1;
-static volatile uint8_t *draw_target(void) { return g_back ? (volatile uint8_t *)g_back : g_fb.address; }
+static uint8_t *g_layer;               /* wallpaper cache */
+static bool g_layer_ready, g_layer_recording;
+static volatile uint8_t *draw_target(void) {
+    if (g_layer_recording && g_layer) return (volatile uint8_t *)g_layer;
+    return g_back ? (volatile uint8_t *)g_back : g_fb.address;
+}
 static void mark_dirty(uint64_t y0, uint64_t y1) {
-    if(!g_back) return;
+    if(!g_back || g_layer_recording) return;
     if(!g_dirty){ g_dirty=true; g_dirty_y0=y0; g_dirty_y1=y1; return; }
     if(y0<g_dirty_y0) g_dirty_y0=y0;
     if(y1>g_dirty_y1) g_dirty_y1=y1;
@@ -141,6 +146,68 @@ bool psre_m031_fill_rect(uint64_t x,uint64_t y,uint64_t w,uint64_t h,uint8_t r,u
         else for(uint64_t n=right-x;n;--n) { for(uint8_t i=0;i<bpp;++i) row[i]=(uint8_t)(px>>(8u*i)); row+=bpp; }
     }
     mark_dirty(y,bottom-1u);
+    return true;
+}
+static uint32_t unpack_channel(uint32_t px,uint8_t size,uint8_t shift) {
+    if(!size) return 0u;
+    uint32_t max=(1u<<size)-1u, v=(px>>shift)&max;
+    return size==8u?v:(v*255u+max/2u)/max;
+}
+bool psre_m031_blend_rect(uint64_t x,uint64_t y,uint64_t w,uint64_t h,
+                          uint8_t red,uint8_t green,uint8_t blue,uint8_t alpha) {
+    if(!g_fb.available||!w||!h||x>=g_fb.width||y>=g_fb.height||!alpha) return false;
+    uint64_t right=w>g_fb.width-x?g_fb.width:x+w;
+    uint64_t bottom=h>g_fb.height-y?g_fb.height:y+h;
+    volatile uint8_t *t=draw_target();
+    uint8_t bpp=g_fb.bytes_per_pixel;
+    uint32_t a=alpha, ia=255u-alpha;
+    bool fast=(bpp==4u&&g_fb.red_mask_size==8u&&g_fb.green_mask_size==8u&&g_fb.blue_mask_size==8u);
+    uint32_t pr=red*a, pg=green*a, pb=blue*a;     /* premultiplied source */
+    for(uint64_t py=y;py<bottom;++py) {
+        volatile uint8_t *row=t+py*g_fb.pitch+x*bpp;
+        for(uint64_t px=x;px<right;++px,row+=bpp) {
+            uint32_t d=0;
+            if(bpp==4u) { d=*(volatile uint32_t *)row; }
+            else { for(uint8_t i=0;i<bpp;++i) d|=(uint32_t)row[i]<<(8u*i); }
+            uint32_t r,g,b;
+            if(fast) {
+                r=(d>>g_fb.red_mask_shift)&255u; g=(d>>g_fb.green_mask_shift)&255u; b=(d>>g_fb.blue_mask_shift)&255u;
+                r=(r*ia+pr+127u)/255u; g=(g*ia+pg+127u)/255u; b=(b*ia+pb+127u)/255u;
+                d=(r<<g_fb.red_mask_shift)|(g<<g_fb.green_mask_shift)|(b<<g_fb.blue_mask_shift);
+            } else {
+                r=unpack_channel(d,g_fb.red_mask_size,g_fb.red_mask_shift);
+                g=unpack_channel(d,g_fb.green_mask_size,g_fb.green_mask_shift);
+                b=unpack_channel(d,g_fb.blue_mask_size,g_fb.blue_mask_shift);
+                r=(r*ia+pr+127u)/255u; g=(g*ia+pg+127u)/255u; b=(b*ia+pb+127u)/255u;
+                d=pack_pixel((uint8_t)r,(uint8_t)g,(uint8_t)b);
+            }
+            if(bpp==4u) *(volatile uint32_t *)row=d;
+            else for(uint8_t i=0;i<bpp;++i) row[i]=(uint8_t)(d>>(8u*i));
+        }
+    }
+    mark_dirty(y,bottom-1u);
+    return true;
+}
+
+/* ---- wallpaper layer ---------------------------------------------------- */
+bool psre_m031_layer_begin(void) {
+    if(!g_fb.available) return false;
+    if(!g_layer) {
+        uint64_t pages=(g_fb.byte_size+PSRE_PAGE_SIZE-1u)/PSRE_PAGE_SIZE;
+        uint64_t phys=pmm_alloc_contiguous_pages(pages,~0ULL);
+        if(!phys) return false;
+        g_layer=(uint8_t *)(uintptr_t)(memory_map_hhdm_offset()+phys);
+    }
+    g_layer_recording=true; g_layer_ready=false;
+    return true;
+}
+void psre_m031_layer_end(void) { if(g_layer_recording){ g_layer_recording=false; g_layer_ready=(g_layer!=0); } }
+bool psre_m031_layer_ready(void) { return g_layer_ready; }
+void psre_m031_layer_invalidate(void) { g_layer_ready=false; }
+bool psre_m031_layer_blit(void) {
+    if(!g_layer_ready||!g_layer||g_layer_recording) return false;
+    copy_bytes(draw_target(),(const volatile uint8_t *)g_layer,g_fb.byte_size);
+    mark_dirty(0,g_fb.height-1u);
     return true;
 }
 bool psre_m031_draw_test_pattern(void) {

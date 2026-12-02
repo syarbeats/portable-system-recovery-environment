@@ -9,7 +9,8 @@
 
 #define M018_TRB_TYPE_SHIFT 10u
 #define M018_TRB_CYCLE       (1u << 0)
-#define M018_TRB_CHAIN       (1u << 4)
+/* NOTE: no CHAIN bit on control TDs: it is reserved in a Setup TRB, and on the (last) Data TRB it would chain
+   the Status TRB into the data stage. QEMU ignores it, real controllers answer with a TRB Error. */
 #define M018_TRB_IOC         (1u << 5)
 #define M018_TRB_IDT         (1u << 6)
 #define M018_TRB_DIR_IN      (1u << 16)
@@ -17,6 +18,9 @@
 #define M018_TRB_DATA        3u
 #define M018_TRB_STATUS      4u
 #define M018_TRB_ADDRESS_DEVICE 11u
+#define M018_TRB_EVALUATE_CONTEXT 13u
+#define M018_TRB_RESET_ENDPOINT 14u
+#define M018_TRB_SET_TR_DEQUEUE 16u
 #define M018_TRB_COMMAND_COMPLETION 33u
 #define M018_TRB_TRANSFER_EVENT 32u
 #define M018_TIMEOUT_TICKS 500u
@@ -38,7 +42,7 @@ static uint64_t dma_phys;
 static uint8_t *dma_virt;
 static uint8_t context_bytes;
 static uint8_t transfer_cycle = 1;
-static uint16_t transfer_enqueue = 3;
+static uint16_t transfer_enqueue = 0;
 
 static void dec(uint32_t v) {
     char b[10]; unsigned n=0; if(!v){serial_write("0");return;}
@@ -56,11 +60,12 @@ static bool wait_for_event(uint8_t expected_type, uint8_t slot,
         psre_xhci_trb_t ev;
         if(psre_m015_wait_event(&ev,1u)) {
             uint8_t type=(uint8_t)((ev.control>>10)&0x3Fu);
-            if(type!=expected_type) continue;
+            if(type!=expected_type) { psre_m015_forward_transfer_event(&ev); continue; }
             uint8_t ev_slot=(uint8_t)(ev.control>>24);
             uint8_t ev_ep=(uint8_t)((ev.control>>16)&0x1Fu);
-            if(ev_slot!=slot || (expected_type==M018_TRB_TRANSFER_EVENT && ev_ep!=endpoint))
-                continue;
+            if(ev_slot!=slot || (expected_type==M018_TRB_TRANSFER_EVENT && ev_ep!=endpoint)) {
+                psre_m015_forward_transfer_event(&ev); continue;
+            }
             if(matched)*matched=ev;
             status.completion_code=(uint8_t)(ev.status>>24);
             return true;
@@ -79,7 +84,10 @@ static bool submit_address_device(void) {
     uint32_t *ic=(uint32_t *)input;
     uint32_t *slot=(uint32_t *)(input+context_bytes);
     uint32_t *ep0=(uint32_t *)(input+2u*context_bytes);
-    uint16_t mps=(status.speed_id>=3u)?64u:8u;
+    /* Initial EP0 max packet size guess: LS=8, FS=64 (corrected after the first 8 bytes of the
+       descriptor), HS=64, SS=512. Using 8 for every non-HS device made FS devices with a larger
+       EP0 fail with Babble errors. */
+    uint16_t mps=(status.speed_id==2u)?8u:64u;
     if(status.speed_id>=4u)mps=512u;
     status.max_packet_size0=mps;
     ic[1]=3u; /* Add Slot Context + Endpoint 0 Context. */
@@ -101,45 +109,107 @@ static bool submit_address_device(void) {
     status.address_assigned=true;
     return true;
 }
-static bool read_device_descriptor(void) {
+/* A control transfer that finished with an error (typically STALL on a request the device does not
+   support) leaves EP0 Halted. Reset Endpoint + Set TR Dequeue Pointer make it usable again so one
+   unsupported request cannot break the rest of the enumeration. transfer_enqueue must already point
+   past the failed TD. */
+static void recover_ep0(void) {
+    psre_xhci_trb_t cmd={0}, ev;
+    cmd.control=(M018_TRB_RESET_ENDPOINT<<M018_TRB_TYPE_SHIFT)|((uint32_t)M018_EP0_ID<<16)|((uint32_t)status.slot_id<<24)|M018_TRB_CYCLE;
+    if(psre_m015_submit_command(&cmd)) (void)wait_for_event(M018_TRB_COMMAND_COMPLETION,status.slot_id,0,&ev);
+    cmd=(psre_xhci_trb_t){0};
+    uint64_t ring_phys=dma_phys+2u*M018_PAGE_SIZE;
+    cmd.parameter=(ring_phys+(uint64_t)transfer_enqueue*sizeof(m018_trb_t))|transfer_cycle;
+    cmd.control=(M018_TRB_SET_TR_DEQUEUE<<M018_TRB_TYPE_SHIFT)|((uint32_t)M018_EP0_ID<<16)|((uint32_t)status.slot_id<<24)|M018_TRB_CYCLE;
+    if(psre_m015_submit_command(&cmd)) (void)wait_for_event(M018_TRB_COMMAND_COMPLETION,status.slot_id,0,&ev);
+}
+/* Control IN transfer on EP0 using the next free TRBs; usable before descriptor_read is set. */
+static bool control_in_raw(uint8_t request_type,uint8_t request,uint16_t value,uint16_t index,
+                           uint16_t length,uint8_t *output) {
+    if(!dma_virt || !output || !length || length>1024u || transfer_enqueue>252u) return false;
     m018_trb_t *ring=(m018_trb_t *)(dma_virt+2u*M018_PAGE_SIZE);
     uint8_t *buffer=dma_virt+3u*M018_PAGE_SIZE;
     uint64_t buffer_phys=dma_phys+3u*M018_PAGE_SIZE;
-    for(uint32_t i=0;i<256u;++i)ring[i]=(m018_trb_t){0};
-    ring[255].control=(6u<<M018_TRB_TYPE_SHIFT)|(1u<<1)|transfer_cycle;
-    /* GET_DESCRIPTOR(Device), 18 bytes, bmRequestType=0x80, bRequest=6. */
-    uint64_t setup=(uint64_t)0x80u|((uint64_t)6u<<8)|((uint64_t)0x0100u<<16)|((uint64_t)18u<<48);
-    ring[0].parameter=setup;
-    ring[0].status=8u;
-    ring[0].control=(M018_TRB_SETUP<<M018_TRB_TYPE_SHIFT)|M018_TRB_IDT|M018_TRB_CHAIN|(3u<<16)|transfer_cycle;
-    ring[1].parameter=buffer_phys;
-    ring[1].status=M018_DESC_LENGTH;
-    ring[1].control=(M018_TRB_DATA<<M018_TRB_TYPE_SHIFT)|M018_TRB_DIR_IN|M018_TRB_CHAIN|transfer_cycle;
-    ring[2].control=(M018_TRB_STATUS<<M018_TRB_TYPE_SHIFT)|M018_TRB_IOC|transfer_cycle;
+    for(uint32_t i=0;i<3u;++i) ring[transfer_enqueue+i]=(m018_trb_t){0};
+    uint64_t setup=(uint64_t)request_type|((uint64_t)request<<8)|((uint64_t)value<<16)|
+        ((uint64_t)index<<32)|((uint64_t)length<<48);
+    ring[transfer_enqueue].parameter=setup;
+    ring[transfer_enqueue].status=8u;
+    ring[transfer_enqueue].control=(M018_TRB_SETUP<<M018_TRB_TYPE_SHIFT)|M018_TRB_IDT|(3u<<16)|transfer_cycle;
+    ring[transfer_enqueue+1u].parameter=buffer_phys;
+    ring[transfer_enqueue+1u].status=length;
+    ring[transfer_enqueue+1u].control=(M018_TRB_DATA<<M018_TRB_TYPE_SHIFT)|M018_TRB_DIR_IN|transfer_cycle;
+    ring[transfer_enqueue+2u].control=(M018_TRB_STATUS<<M018_TRB_TYPE_SHIFT)|M018_TRB_IOC|transfer_cycle;
     __asm__ volatile("mfence" ::: "memory");
     if(!psre_m015_ring_doorbell(status.slot_id,M018_EP0_ID)) return false;
     psre_xhci_trb_t ev;
-    if(!wait_for_event(M018_TRB_TRANSFER_EVENT,status.slot_id,M018_EP0_ID,&ev)) return false;
-    if(status.completion_code!=1u) return false;
-    if(buffer[0]<M018_DESC_LENGTH || buffer[1]!=M018_DESC_DEVICE) return false;
-    status.usb_bcd=(uint16_t)(buffer[2]|((uint16_t)buffer[3]<<8));
-    status.device_class=buffer[4];
-    status.device_subclass=buffer[5];
-    status.device_protocol=buffer[6];
-    status.max_packet_size0=buffer[7];
-    status.manufacturer_index=buffer[14];
-    status.product_index=buffer[15];
-    status.serial_index=buffer[16];
-    status.configuration_count=buffer[17];
-    status.vendor_id=(uint16_t)(buffer[8]|((uint16_t)buffer[9]<<8));
-    status.product_id=(uint16_t)(buffer[10]|((uint16_t)buffer[11]<<8));
+    bool ok=wait_for_event(M018_TRB_TRANSFER_EVENT,status.slot_id,M018_EP0_ID,&ev);
+    if(ok && (status.completion_code==1u||status.completion_code==13u)) {   /* success / short packet */
+        uint32_t residual=ev.status&0x00ffffffu;
+        uint16_t got=(residual<length)?(uint16_t)(length-residual):0u;
+        for(uint16_t i=0;i<length;++i) output[i]=(i<got)?buffer[i]:0u;
+        transfer_enqueue=(uint16_t)(transfer_enqueue+3u);
+        return true;
+    }
+    transfer_enqueue=(uint16_t)(transfer_enqueue+3u);   /* the TD is consumed even when it failed */
+    if(ok) recover_ep0();                               /* an error event halted EP0 */
+    return false;
+}
+/* Evaluate Context: tell the xHC the real EP0 max packet size (LS/FS devices report it in
+   byte 7 of the device descriptor; the initial value is only a guess). */
+static bool evaluate_ep0_mps(uint16_t mps) {
+    uint32_t *ic=(uint32_t *)dma_virt;
+    uint32_t *ep0=(uint32_t *)(dma_virt+2u*context_bytes);
+    ic[0]=0u; ic[1]=(1u<<1);                                /* A1 = Endpoint 0 context only */
+    ep0[1]=(ep0[1]&0x0000ffffu)|((uint32_t)mps<<16);
+    psre_xhci_trb_t cmd={0};
+    cmd.parameter=dma_phys;
+    cmd.control=(M018_TRB_EVALUATE_CONTEXT<<M018_TRB_TYPE_SHIFT)|((uint32_t)status.slot_id<<24)|M018_TRB_CYCLE;
+    if(!psre_m015_submit_command(&cmd)) return false;
+    psre_xhci_trb_t ev;
+    if(!wait_for_event(M018_TRB_COMMAND_COMPLETION,status.slot_id,0,&ev)) return false;
+    return status.completion_code==1u;
+}
+static bool read_device_descriptor(void) {
+    m018_trb_t *ring=(m018_trb_t *)(dma_virt+2u*M018_PAGE_SIZE);
+    for(uint32_t i=0;i<256u;++i)ring[i]=(m018_trb_t){0};
+    ring[255].parameter=dma_phys+2u*M018_PAGE_SIZE;                  /* Link TRB: back to the ring start */
+    ring[255].control=(6u<<M018_TRB_TYPE_SHIFT)|(1u<<1)|transfer_cycle;
+    transfer_enqueue=0;
+    uint8_t d[M018_DESC_LENGTH];
+    bool lsfs=(status.speed_id==1u||status.speed_id==2u);
+    /* LS/FS: read only the first 8 bytes (always fits one packet), fix EP0 MPS, then read all 18. */
+    uint16_t first=lsfs?8u:M018_DESC_LENGTH;
+    if(!control_in_raw(0x80u,6u,0x0100u,0u,first,d)) return false;
+    if(d[1]!=M018_DESC_DEVICE || d[0]<8u) return false;
+    if(lsfs) {
+        uint16_t real=d[7];
+        if(real!=8u&&real!=16u&&real!=32u&&real!=64u) return false;
+        if(real!=status.max_packet_size0) {
+            if(!evaluate_ep0_mps(real)) { serial_write("[M018] Evaluate Context (EP0 max packet size) failed.\n"); return false; }
+            status.max_packet_size0=real;
+        }
+        if(!control_in_raw(0x80u,6u,0x0100u,0u,M018_DESC_LENGTH,d)) return false;
+    }
+    if(d[0]<M018_DESC_LENGTH || d[1]!=M018_DESC_DEVICE) return false;
+    status.usb_bcd=(uint16_t)(d[2]|((uint16_t)d[3]<<8));
+    status.device_class=d[4];
+    status.device_subclass=d[5];
+    status.device_protocol=d[6];
+    status.max_packet_size0=d[7];
+    status.manufacturer_index=d[14];
+    status.product_index=d[15];
+    status.serial_index=d[16];
+    status.configuration_count=d[17];
+    status.vendor_id=(uint16_t)(d[8]|((uint16_t)d[9]<<8));
+    status.product_id=(uint16_t)(d[10]|((uint16_t)d[11]<<8));
     status.descriptor_read=true;
     return true;
 }
 bool psre_m018_enumerate(uint8_t port) {
     /* Multi-device: each enumeration starts from clean per-device state. Earlier
        devices keep their slot, contexts and interrupt rings (owned by M022). */
-    status=(psre_m018_status_t){0}; transfer_cycle=1; transfer_enqueue=3; dma_phys=0; dma_virt=0;
+    status=(psre_m018_status_t){0}; transfer_cycle=1; transfer_enqueue=0; dma_phys=0; dma_virt=0;
     status.attempted=true; status.port=port;
     const psre_m015_status_t *m15=psre_m015_get_status();
     const psre_m017_status_t *m17=psre_m017_get_status();
@@ -191,35 +261,9 @@ bool psre_m018_control_in(uint8_t request_type, uint8_t request,
                           uint16_t length, uint8_t *output,
                           uint16_t output_capacity) {
     if (!status.descriptor_read || !dma_virt || !output || !length ||
-        length > 1024u || length > output_capacity ||
-        transfer_enqueue > 252u)
+        length > 1024u || length > output_capacity)
         return false;
-    m018_trb_t *ring=(m018_trb_t *)(dma_virt+2u*M018_PAGE_SIZE);
-    uint8_t *buffer=dma_virt+3u*M018_PAGE_SIZE;
-    uint64_t buffer_phys=dma_phys+3u*M018_PAGE_SIZE;
-    for(uint32_t i=0;i<3u;++i) ring[transfer_enqueue+i]=(m018_trb_t){0};
-    uint64_t setup=(uint64_t)request_type |
-        ((uint64_t)request<<8) | ((uint64_t)value<<16) |
-        ((uint64_t)index<<32) | ((uint64_t)length<<48);
-    ring[transfer_enqueue].parameter=setup;
-    ring[transfer_enqueue].status=8u;
-    ring[transfer_enqueue].control=(M018_TRB_SETUP<<M018_TRB_TYPE_SHIFT)|
-        M018_TRB_IDT|M018_TRB_CHAIN|(3u<<16)|transfer_cycle;
-    ring[transfer_enqueue+1u].parameter=buffer_phys;
-    ring[transfer_enqueue+1u].status=length;
-    ring[transfer_enqueue+1u].control=(M018_TRB_DATA<<M018_TRB_TYPE_SHIFT)|
-        M018_TRB_DIR_IN|M018_TRB_CHAIN|transfer_cycle;
-    ring[transfer_enqueue+2u].control=(M018_TRB_STATUS<<M018_TRB_TYPE_SHIFT)|
-        M018_TRB_IOC|transfer_cycle;
-    __asm__ volatile("mfence" ::: "memory");
-    if(!psre_m015_ring_doorbell(status.slot_id,M018_EP0_ID)) return false;
-    psre_xhci_trb_t ev;
-    if(!wait_for_event(M018_TRB_TRANSFER_EVENT,status.slot_id,M018_EP0_ID,&ev) ||
-       status.completion_code!=1u)
-        return false;
-    for(uint16_t i=0;i<length;++i) output[i]=buffer[i];
-    transfer_enqueue=(uint16_t)(transfer_enqueue+3u);
-    return true;
+    return control_in_raw(request_type,request,value,index,length,output);
 }
 
 
@@ -242,10 +286,9 @@ bool psre_m018_control_no_data(uint8_t request_type, uint8_t request,
     __asm__ volatile("mfence" ::: "memory");
     if(!psre_m015_ring_doorbell(status.slot_id,M018_EP0_ID)) return false;
     psre_xhci_trb_t ev;
-    if(!wait_for_event(M018_TRB_TRANSFER_EVENT,status.slot_id,M018_EP0_ID,&ev) ||
-       status.completion_code!=1u)
-        return false;
+    if(!wait_for_event(M018_TRB_TRANSFER_EVENT,status.slot_id,M018_EP0_ID,&ev)) return false;
     transfer_enqueue=(uint16_t)(transfer_enqueue+2u);
+    if(status.completion_code!=1u) { recover_ep0(); return false; }
     return true;
 }
 
@@ -269,20 +312,19 @@ bool psre_m018_control_out(uint8_t request_type, uint8_t request,
     ring[transfer_enqueue].status=8u;
     /* TRT=OUT data stage. */
     ring[transfer_enqueue].control=(M018_TRB_SETUP<<M018_TRB_TYPE_SHIFT)|
-        M018_TRB_IDT|M018_TRB_CHAIN|(2u<<16)|transfer_cycle;
+        M018_TRB_IDT|(2u<<16)|transfer_cycle;
     ring[transfer_enqueue+1u].parameter=buffer_phys;
     ring[transfer_enqueue+1u].status=length;
-    ring[transfer_enqueue+1u].control=(M018_TRB_DATA<<M018_TRB_TYPE_SHIFT)|
-        M018_TRB_CHAIN|transfer_cycle;
+    ring[transfer_enqueue+1u].control=(M018_TRB_DATA<<M018_TRB_TYPE_SHIFT)|transfer_cycle;
     /* Status stage for an OUT data request is IN. */
     ring[transfer_enqueue+2u].control=(M018_TRB_STATUS<<M018_TRB_TYPE_SHIFT)|
         M018_TRB_DIR_IN|M018_TRB_IOC|transfer_cycle;
     __asm__ volatile("mfence" ::: "memory");
     if (!psre_m015_ring_doorbell(status.slot_id,M018_EP0_ID)) return false;
     psre_xhci_trb_t ev;
-    if (!wait_for_event(M018_TRB_TRANSFER_EVENT,status.slot_id,M018_EP0_ID,&ev) ||
-        status.completion_code!=1u) return false;
+    if (!wait_for_event(M018_TRB_TRANSFER_EVENT,status.slot_id,M018_EP0_ID,&ev)) return false;
     transfer_enqueue=(uint16_t)(transfer_enqueue+3u);
+    if (status.completion_code!=1u) { recover_ep0(); return false; }
     return true;
 }
 

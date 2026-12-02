@@ -38,6 +38,11 @@ typedef struct {
 bool psre_m015_submit_command(const psre_xhci_trb_t *command);
 bool psre_m015_wait_command_event(psre_xhci_trb_t *event, uint32_t timeout_ticks);
 bool psre_m015_wait_event(psre_xhci_trb_t *event, uint32_t timeout_ticks);
+/* Code that waits for a specific event (enumeration, commands) must not swallow Transfer Events that
+   belong to already-running HID endpoints. It forwards them here; M022 registers as the sink. */
+typedef void (*psre_m015_transfer_sink_t)(const psre_xhci_trb_t *event);
+void psre_m015_set_transfer_event_sink(psre_m015_transfer_sink_t sink);
+void psre_m015_forward_transfer_event(const psre_xhci_trb_t *event);
 bool psre_m015_dma_alloc_pages(uint32_t pages, uint64_t *physical, void **virtual_address);
 bool psre_m015_ring_doorbell(uint8_t slot_id, uint8_t target);
 uint8_t psre_m015_context_size(void);

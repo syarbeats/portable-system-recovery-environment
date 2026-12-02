@@ -4,6 +4,7 @@
 #include <psre/m034/window.h>
 #include <psre/m032/graphics.h>
 #include <psre/m033/font.h>
+#include "../common/m062_stub.h"
 static psre_m034_window_info_t win;static psre_m036_app_info_t app;static psre_m030_status_t input;static unsigned draws;
 const psre_m030_status_t *psre_m030_get_status(void){return &input;}
 const psre_m034_status_t *psre_m034_get_status(void){static psre_m034_status_t s;return &s;}

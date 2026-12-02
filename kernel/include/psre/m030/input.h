@@ -32,6 +32,8 @@ bool psre_m030_poll(uint32_t timeout_ticks);
 /* Read one event from the M030 independent FIFO. */
 bool psre_m030_next_event(psre_input_event_t *event);
 /* Subscribe to one event type, or PSRE_M030_ANY_EVENT for all event types. */
+/* After a headless start: a USB input source appeared later (hot-plug); start polling it. */
+bool psre_m030_attach_source(void);
 bool psre_m030_subscribe(uint8_t event_type, psre_m030_event_callback_t callback,
                          void *context, psre_m030_subscription_t *subscription);
 bool psre_m030_unsubscribe(psre_m030_subscription_t subscription);

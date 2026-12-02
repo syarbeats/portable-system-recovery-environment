@@ -1,4 +1,5 @@
 #include <psre/m038/container.h>
+#include <psre/m062/ui3d.h>
 #include <psre/m034/window.h>
 #include <psre/m032/graphics.h>
 #include <psre/m033/font.h>
@@ -155,9 +156,9 @@ static bool render_container(uint8_t cid,container_t*c){
   int32_t x=ox+w->x,y=oy+w->y;bool focused=c->focused_widget==i;
   psre_m032_color_t fg=w->enabled?theme.text:theme.disabled;
   if(w->type==PSRE_M038_LABEL)ok=draw_text(w->text,x,y,(uint32_t)w->width,(uint32_t)w->height,fg)&&ok;
-  else if(w->type==PSRE_M038_BUTTON){psre_m032_color_t fill=!w->enabled?rgb(115,120,128):(w->pressed?theme.button_pressed:(focused?theme.accent:(w->hovered?theme.button_hover:theme.button)));ok=psre_m032_fill_rect(x,y,w->width,w->height,fill)&&ok;ok=psre_m032_draw_rect(x,y,w->width,w->height,focused?theme.accent:theme.button_border)&&ok;ok=draw_text(w->text,x+6,y+(w->height-8)/2,(uint32_t)(w->width-12),12,theme.field_background)&&ok;}
-  else if(w->type==PSRE_M038_TEXTBOX){ok=psre_m032_fill_rect(x,y,w->width,w->height,theme.field_background)&&ok;ok=psre_m032_draw_rect(x,y,w->width,w->height,focused?rgb(35,125,190):rgb(115,125,140))&&ok;ok=draw_text(w->text,x+5,y+(w->height-8)/2,(uint32_t)(w->width-10),12,theme.field_text)&&ok;if(focused){uint32_t visible_chars=(uint32_t)(w->width-12)/8u;uint32_t cursor_chars=w->length<visible_chars?w->length:visible_chars;ok=psre_m032_fill_rect(x+7+(int32_t)cursor_chars*8,y+5,1,w->height-10,rgb(30,70,100))&&ok;}}
-  else if(w->type==PSRE_M038_CHECKBOX){ok=psre_m032_draw_rect(x,y+2,14,14,focused?theme.accent:theme.button_border)&&ok;if(w->checked)ok=psre_m032_draw_line(x+3,y+9,x+6,y+13,theme.check)&&psre_m032_draw_line(x+6,y+13,x+12,y+4,theme.check)&&ok;ok=draw_text(w->text,x+21,y+4,(uint32_t)(w->width-21),12,fg)&&ok;}
+  else if(w->type==PSRE_M038_BUTTON){psre_m062_button_state_t bs=!w->enabled?PSRE_M062_BTN_DISABLED:(w->pressed?PSRE_M062_BTN_PRESSED:((focused||w->hovered)?PSRE_M062_BTN_HOVER:PSRE_M062_BTN_NORMAL));ok=psre_m062_button_text(x,y,w->width,w->height,w->text,theme.button,bs,focused)&&ok;}
+  else if(w->type==PSRE_M038_TEXTBOX){ok=psre_m062_textfield(x,y,w->width,w->height,theme.field_background,focused)&&ok;ok=draw_text(w->text,x+5,y+(w->height-(psre_m033_ui_large()?13:8))/2,(uint32_t)(w->width-10),12,theme.field_text)&&ok;if(focused){uint32_t visible_chars=(uint32_t)(w->width-12)/8u;uint32_t cursor_chars=w->length<visible_chars?w->length:visible_chars;ok=psre_m032_fill_rect(x+7+(int32_t)cursor_chars*8,y+5,1,w->height-10,rgb(30,70,100))&&ok;}}
+  else if(w->type==PSRE_M038_CHECKBOX){ok=psre_m062_checkbox(x,y+2,w->checked,focused,w->enabled)&&ok;ok=draw_text(w->text,x+21,y+(psre_m033_ui_large()?2:4),(uint32_t)(w->width-21),12,fg)&&ok;}
  }
  ++c->redraws;(void)cid;(void)cw;(void)ch;return ok;
 }

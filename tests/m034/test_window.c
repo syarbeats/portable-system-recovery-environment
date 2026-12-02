@@ -7,6 +7,7 @@
 #include <psre/m032/graphics.h>
 #include <psre/m033/font.h>
 #include <psre/serial.h>
+#include "../common/m062_stub.h"
 
 static psre_m031_framebuffer_t fb;
 static psre_m030_status_t input_status;
@@ -46,6 +47,7 @@ void serial_write_char(char c) { (void)c; }
 static void send_event(psre_input_event_t e) {
     assert(saved_callback); saved_callback(&e,saved_context);
 }
+static bool failing_painter(void){return false;}
 static int overlay_calls;
 static bool test_overlay(void){++overlay_calls;return true;}
 int main(void) {
@@ -118,6 +120,12 @@ int main(void) {
     send_event(ov_move); assert(overlay_calls==before+2);
     assert(psre_m034_set_overlay_painter(0));
     assert(psre_m034_render()); assert(overlay_calls==before+2);
+    /* a primitive that reports 'nothing drawn' must not make the render (and so the GUI) look failed */
+    uint32_t warn0=psre_m034_get_status()->draw_warnings;
+    assert(psre_m034_set_overlay_painter(failing_painter));
+    assert(psre_m034_render());
+    assert(psre_m034_get_status()->draw_warnings==warn0+1);
+    assert(psre_m034_set_overlay_painter(0));
     puts("M034 host tests: PASS");
     return 0;
 }

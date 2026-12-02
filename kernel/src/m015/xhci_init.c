@@ -4,6 +4,7 @@
 #include <psre/pmm.h>
 #include <psre/memory_map.h>
 #include <psre/m003/pit.h>
+#include <psre/m012/xhci_caps.h>
 #include <psre/vmm.h>
 #include <psre/serial.h>
 #include <stdint.h>
@@ -253,6 +254,25 @@ static bool halt_controller(uint32_t op) {
     st.state = PSRE_M015_STATE_HALTED;
     return true;
 }
+/* Intel 7/8-series (Panther Point, Lynx Point ...) xHCI: USB ports are routed to the EHCI controller
+   until these vendor registers hand them over (Linux: usb_enable_intel_xhci_ports). Without it the xHCI
+   sees no devices at all on such PCs. */
+static void intel_route_ports_to_xhci(void) {
+    if (st.vendor_id != 0x8086u) return;
+    switch (st.device_id) {
+        case 0x1E31u: case 0x8C31u: case 0x9C31u: break;     /* Panther Point, Lynx Point, Lynx Point-LP */
+        default: return;
+    }
+    uint32_t v = 0;
+    if (psre_pci_config_read32(st.bus, st.device, st.function, 0xDCu, &v))      /* USB3 ports available */
+        (void)psre_pci_config_write32(st.bus, st.device, st.function, 0xD8u, v); /* USB3_PSSEN */
+    if (psre_pci_config_read32(st.bus, st.device, st.function, 0xD4u, &v))      /* USB2 ports available */
+        (void)psre_pci_config_write32(st.bus, st.device, st.function, 0xD0u, v); /* XUSB2PR */
+    serial_write("[M015] Intel xHCI: USB ports routed from EHCI to xHCI.\n");
+    uint64_t start = psre_pit_ticks();
+    while (psre_pit_ticks() - start < 15u) __asm__ volatile("pause");            /* let devices re-connect */
+}
+
 static bool reset_controller(uint32_t op) {
     uint32_t cmd = rd32(op);
     if (!(rd32(op + 4u) & USBSTS_HCH)) return false;
@@ -388,8 +408,7 @@ bool psre_m015_initialize(void) {
     st.doorbell_offset = dboff;
     st.runtime_offset = rtsoff;
     st.dma_64bit_capable = (hcc1 & 1u) != 0;
-    st.scratchpad_count = (uint16_t)((((hcs2 >> 27) & 0x1Fu) << 5) |
-                                      ((hcs2 >> 21) & 0x1Fu));
+    st.scratchpad_count = psre_m012_scratchpad_count(hcs2);
     if (st.scratchpad_count > XHCI_MAX_SCRATCHPADS) {
         serial_write("[M015] Unsupported scratchpad count.\n");
         fail_cleanup();
@@ -402,6 +421,7 @@ bool psre_m015_initialize(void) {
         return false;
     }
 
+    intel_route_ports_to_xhci();
     uint32_t op = st.cap_length;
     if (!halt_controller(op)) {
         serial_write("[M015] Controller did not halt before timeout.\n");
@@ -540,6 +560,11 @@ bool psre_m015_wait_event(psre_xhci_trb_t *event, uint32_t timeout_ticks) {
 }
 
 
+static psre_m015_transfer_sink_t transfer_sink;
+void psre_m015_set_transfer_event_sink(psre_m015_transfer_sink_t sink) { transfer_sink = sink; }
+void psre_m015_forward_transfer_event(const psre_xhci_trb_t *event) {
+    if (transfer_sink && event && ((event->control >> 10) & 0x3Fu) == 32u) transfer_sink(event);
+}
 bool psre_m015_wait_command_event(psre_xhci_trb_t *event, uint32_t timeout_ticks) {
     return psre_m015_wait_event(event, timeout_ticks);
 }

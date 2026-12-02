@@ -1,4 +1,4 @@
-# PSRE Integrated Build 4.9.15: M001-M058 (version defined in kernel/include/psre/version.h)
+# PSRE Integrated Build 4.9.28: M001-M058 (version defined in kernel/include/psre/version.h)
 # Required: x86_64-elf GCC/G++, GNU binutils, NASM.
 
 CROSS ?= x86_64-elf-
@@ -26,7 +26,7 @@ C_SOURCES := kernel/src/main.c kernel/src/serial.c kernel/src/limine_requests.c 
  kernel/src/memory_diag.c kernel/src/m003/cpu.c kernel/src/m003/idt.c \
  kernel/src/m003/init.c kernel/src/m003/panic.c kernel/src/m003/pic.c \
  kernel/src/m003/pit.c kernel/src/m004/pci.c kernel/src/m004/acpi.c \
- kernel/src/m004/init.c kernel/src/m010/usb.c kernel/src/m011/xhci.c kernel/src/m012/xhci_caps.c kernel/src/m013/m013.c kernel/src/m014/xhci_live.c kernel/src/m015/xhci_init.c kernel/src/m016/usb_ports.c kernel/src/m017/usb_enum.c kernel/src/m018/usb_enumerate.c kernel/src/m019/usb_config.c kernel/src/m020/usb_device.c kernel/src/m021/hid.c kernel/src/m022/interrupt.c kernel/src/m023/keyboard.c kernel/src/m024/mouse.c kernel/src/m025/input.c kernel/src/m027/keyboard.c kernel/src/m028/mouse.c kernel/src/m029/layout.c kernel/src/m030/input.c kernel/src/m031/framebuffer.c kernel/src/m032/graphics.c kernel/src/m033/font.c kernel/src/m034/window.c kernel/src/m035/shell.c kernel/src/m036/app.c kernel/src/m037/widget.c kernel/src/m038/container.c kernel/src/m039/layout.c kernel/src/m040/controls.c kernel/src/m041/recovery_manager.c kernel/src/m042/file_explorer.c kernel/src/m043/process.c kernel/src/m044/msc.c kernel/src/m045/bulk.c kernel/src/m046/bot.c kernel/src/m047/block.c kernel/src/m048/boot.c kernel/src/m049/usb_gui.c kernel/src/m050/event_loop.c kernel/src/m050/device_manager.c kernel/src/m051/device_lifecycle.c kernel/src/m052/usb_hub.c kernel/src/m053/hub_driver.c kernel/src/m054/xhci_slots.c kernel/src/m054/boot_ui.c kernel/src/m055/input_service.c kernel/src/m056/diagnostics.c kernel/src/m057/diagnostics.c kernel/src/m058/diagnostics.c kernel/src/m061/terminal.c kernel/src/m005/storage.c kernel/src/m005/fat32.c \
+ kernel/src/m004/init.c kernel/src/m010/usb.c kernel/src/m011/xhci.c kernel/src/m012/xhci_caps.c kernel/src/m013/m013.c kernel/src/m014/xhci_live.c kernel/src/m015/xhci_init.c kernel/src/m016/usb_ports.c kernel/src/m017/usb_enum.c kernel/src/m018/usb_enumerate.c kernel/src/m019/usb_config.c kernel/src/m020/usb_device.c kernel/src/m021/hid.c kernel/src/m022/interrupt.c kernel/src/m023/keyboard.c kernel/src/m024/mouse.c kernel/src/m025/input.c kernel/src/m027/keyboard.c kernel/src/m028/mouse.c kernel/src/m029/layout.c kernel/src/m030/input.c kernel/src/m031/framebuffer.c kernel/src/m032/graphics.c kernel/src/m033/font.c kernel/src/m034/window.c kernel/src/m035/shell.c kernel/src/m036/app.c kernel/src/m037/widget.c kernel/src/m038/container.c kernel/src/m039/layout.c kernel/src/m040/controls.c kernel/src/m041/recovery_manager.c kernel/src/m042/file_explorer.c kernel/src/m043/process.c kernel/src/m044/msc.c kernel/src/m045/bulk.c kernel/src/m046/bot.c kernel/src/m047/block.c kernel/src/m048/boot.c kernel/src/m049/usb_gui.c kernel/src/m050/event_loop.c kernel/src/m050/device_manager.c kernel/src/m051/device_lifecycle.c kernel/src/m052/usb_hub.c kernel/src/m053/hub_driver.c kernel/src/m054/xhci_slots.c kernel/src/m054/boot_ui.c kernel/src/m055/input_service.c kernel/src/m056/diagnostics.c kernel/src/m057/diagnostics.c kernel/src/m058/diagnostics.c kernel/src/m061/terminal.c kernel/src/m062/ui3d.c kernel/src/m067/diag.c kernel/src/m068/ps2.c kernel/src/m068/ports.c kernel/src/m005/storage.c kernel/src/m005/fat32.c \
  kernel/src/m005/init.c kernel/src/m006/fat32_fs.c kernel/src/m006/cli.c \
  arch/x86_64/m003/gdt.c
 CPP_SOURCES := kernel/src/subsystem.cpp
@@ -37,7 +37,7 @@ CPP_OBJECTS := $(patsubst %.cpp,$(BUILD)/%.o,$(CPP_SOURCES))
 ASM_OBJECTS := $(patsubst %.asm,$(BUILD)/%.o,$(ASM_SOURCES))
 OBJECTS := $(C_OBJECTS) $(CPP_OBJECTS) $(ASM_OBJECTS)
 
-.PHONY: all clean iso run check-tools test-m058 help test-m031 test-m032 test-m033 test-m034 test-m035 test-m036 test-m037 test-m038 test-m039 test-m040 test-m041 test-m042 test-m043 test-m044 test-m045 test-m046 test-m047 test-m048 test-m049 test-m050 test-m051 test-m052 test-m053 test-m054 test-m055 test-m059 test-m060 test-m061
+.PHONY: all clean iso run check-tools test-m058 help test-m031 test-m032 test-m033 test-m034 test-m035 test-m036 test-m037 test-m038 test-m039 test-m040 test-m041 test-m042 test-m043 test-m044 test-m045 test-m046 test-m047 test-m048 test-m049 test-m050 test-m051 test-m052 test-m053 test-m054 test-m055 test-m059 test-m060 test-m061 test-m062 test-m063 test-m064 test-m065 test-m066 test-m067 test-m068 test-m069
 all: $(BUILD)/psre.elf
 help:
 	@echo "make       - build integrated PSRE 4.9.3.2 kernel (M001-M058)"
@@ -191,6 +191,30 @@ test-m059:
 
 test-m061:
 	./tests/m061/run_host_tests.sh
+
+test-m062:
+	./tests/m062/run_host_tests.sh
+
+test-m063:
+	./tests/m063/run_host_tests.sh
+
+test-m064:
+	./tests/m064/run_host_tests.sh
+
+test-m065:
+	./tests/m065/run_host_tests.sh
+
+test-m066:
+	./tests/m066/run_host_tests.sh
+
+test-m067:
+	./tests/m067/run_host_tests.sh
+
+test-m068:
+	./tests/m068/run_host_tests.sh
+
+test-m069:
+	./tests/m069/run_host_tests.sh
 
 test-m060:
 	./tests/m060/run_host_tests.sh

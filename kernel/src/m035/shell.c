@@ -7,6 +7,8 @@
 #include <psre/m041/recovery_manager.h>
 #include <psre/m042/file_explorer.h>
 #include <psre/m061/terminal.h>
+#include <psre/m062/ui3d.h>
+#include <psre/m067/diag.h>
 #include <psre/m030/input.h>
 #include <psre/m031/framebuffer.h>
 #include <psre/m032/graphics.h>
@@ -71,34 +73,93 @@ static void make_clock(char out[9]) {
     out[8]=0;
     status.uptime_seconds=seconds;
 }
+/* ---- 3D desktop drawing (M062 theme) ------------------------------------ */
+static psre_m032_color_t kind_color(uint8_t kind) {
+    switch(kind) {
+        case 0: return color(35,140,215);     /* recovery: blue   */
+        case 1: return color(45,175,120);     /* system:   green  */
+        case 2: return color(235,150,45);     /* usb:      orange */
+        case 3: return color(135,105,225);    /* settings: purple */
+        case 4: return color(44,50,66);       /* terminal: slate  */
+        default: return color(240,190,60);    /* files:    yellow */
+    }
+}
+#define P(v) ((int32_t)((size)*(v)/100))
+/* Glyph geometry is expressed in percent of the tile size, so the same code draws the 44 px desktop
+   icons, the 22 px taskbar buttons and the 20 px menu icons. */
+static bool draw_glyph(uint8_t kind,int32_t x,int32_t y,int32_t size) {
+    bool ok=true;
+    int32_t t=P(5)<1?1:P(5);                                   /* line thickness */
+    psre_m032_color_t white=color(246,249,252), shade=color(0,0,0);
+    if(kind==0) {                                              /* document + restore badge */
+        int32_t px=x+P(26),py=y+P(14),pw=P(44),ph=P(60);
+        ok=psre_m062_blend(px+1,py+2,pw,ph,shade,90)&&ok;
+        ok=psre_m062_fill(px,py,pw,ph,white)&&ok;
+        ok=psre_m032_fill_triangle(px+pw-P(14),py,px+pw,py+P(14),px+pw-P(14),py+P(14),color(196,208,226))&&ok;
+        for(int32_t i=0;i<3;++i)
+            ok=psre_m062_fill(px+P(7),py+P(27)+i*P(11),pw-P(14),t,color(55,135,205))&&ok;
+        if(size>=30) {
+            ok=psre_m062_orb(px+pw-P(3),py+ph-P(5),P(13),color(60,200,120))&&ok;
+            ok=psre_m032_draw_line(px+pw-P(9),py+ph-P(5),px+pw-P(5),py+ph-P(1),white)&&ok;
+            ok=psre_m032_draw_line(px+pw-P(5),py+ph-P(1),px+pw+P(2),py+ph-P(10),white)&&ok;
+        }
+    } else if(kind==1) {                                       /* monitor with a chart */
+        int32_t mx=x+P(17),my=y+P(20),mw=P(66),mh=P(44),b=P(5)<2?2:P(5);
+        ok=psre_m062_blend(mx+1,my+2,mw,mh,shade,90)&&ok;
+        ok=psre_m062_fill(mx,my,mw,mh,color(226,233,241))&&ok;
+        ok=psre_m062_gradient_v(mx+b,my+b,mw-2*b,mh-2*b,color(32,76,120),color(10,26,48))&&ok;
+        int32_t bw=(mw-2*b-4)/5; if(bw<1)bw=1;
+        int32_t hs[3]={40,72,55}; psre_m032_color_t bc[3]={color(70,210,230),color(95,225,140),color(250,215,90)};
+        for(int32_t i=0;i<3;++i) {
+            int32_t bh=(mh-2*b-4)*hs[i]/100; if(bh<1)bh=1;
+            ok=psre_m062_fill(mx+b+2+i*(bw+1)*5/3+i,my+mh-b-2-bh,bw,bh,bc[i])&&ok;
+        }
+        ok=psre_m062_fill(x+P(40),my+mh,P(20),P(8),color(196,204,216))&&ok;
+        ok=psre_m062_fill(x+P(30),my+mh+P(8),P(40),P(4)<1?1:P(4),color(220,227,236))&&ok;
+    } else if(kind==2) {                                       /* USB flash drive */
+        ok=psre_m062_blend(x+P(32),y+P(40),P(38),P(46),shade,80)&&ok;
+        ok=psre_m062_round_gradient(x+P(31),y+P(38),P(38),P(46),P(7),PSRE_M062_CORNER_ALL,color(240,244,249),color(160,172,190))&&ok;
+        ok=psre_m062_round_gradient(x+P(37),y+P(13),P(26),P(28),P(3),PSRE_M062_CORNER_TOP,color(214,220,230),color(150,160,176))&&ok;
+        ok=psre_m062_fill(x+P(42),y+P(19),P(5)<1?1:P(5),P(9),color(40,48,62))&&ok;
+        ok=psre_m062_fill(x+P(53),y+P(19),P(5)<1?1:P(5),P(9),color(40,48,62))&&ok;
+        ok=psre_m062_fill(x+P(37),y+P(52),P(26),P(9),color(45,120,205))&&ok;
+    } else if(kind==3) {                                       /* gear */
+        int32_t cx=x+size/2,cy=y+size/2;
+        ok=psre_m062_blend(cx-P(24)+1,cy-P(24)+2,P(48),P(48),shade,60)&&ok;
+        ok=psre_m062_fill(cx-P(30),cy-P(8),P(60),P(16),white)&&ok;
+        ok=psre_m062_fill(cx-P(8),cy-P(30),P(16),P(60),white)&&ok;
+        ok=psre_m032_fill_circle(cx-P(20),cy-P(20),P(9),white)&&ok;
+        ok=psre_m032_fill_circle(cx+P(20),cy-P(20),P(9),white)&&ok;
+        ok=psre_m032_fill_circle(cx-P(20),cy+P(20),P(9),white)&&ok;
+        ok=psre_m032_fill_circle(cx+P(20),cy+P(20),P(9),white)&&ok;
+        ok=psre_m032_fill_circle(cx,cy,P(25),white)&&ok;
+        ok=psre_m032_fill_circle(cx,cy,P(12),color(118,92,205))&&ok;
+    } else if(kind==4) {                                       /* terminal prompt  >_  */
+        psre_m032_color_t g=color(120,240,160);
+        int32_t x0=x+P(26),x1=x+P(46),ym=y+P(48),dy=P(15);
+        for(int32_t i=0;i<(t<2?1:2);++i) {
+            ok=psre_m032_draw_line(x0,ym-dy+i,x1,ym+i,g)&&ok;
+            ok=psre_m032_draw_line(x0,ym+dy+i,x1,ym+i,g)&&ok;
+        }
+        ok=psre_m062_fill(x+P(52),y+P(62),P(22),t<2?2:t,g)&&ok;
+    } else {                                                   /* folder */
+        ok=psre_m062_blend(x+P(16),y+P(34),P(70),P(44),shade,80)&&ok;
+        ok=psre_m062_round_gradient(x+P(15),y+P(24),P(32),P(18),P(4),PSRE_M062_CORNER_TOP,color(245,205,90),color(232,182,62))&&ok;
+        ok=psre_m062_round_gradient(x+P(13),y+P(32),P(74),P(46),P(5),PSRE_M062_CORNER_ALL,color(255,230,140),color(235,178,52))&&ok;
+        ok=psre_m062_blend(x+P(17),y+P(34),P(66),1,white,150)&&ok;
+    }
+    return ok;
+}
+static bool text_shadow(const char *s,int32_t x,int32_t y,uint32_t w,uint32_t h,psre_m032_color_t fg) {
+    bool ok=text(s,x+1,y+1,w,h,color(4,8,20));
+    return text(s,x,y,w,h,fg)&&ok;
+}
 static bool draw_icon(int32_t x,int32_t y,const char *label,uint8_t kind) {
-    psre_m032_color_t tile=kind==0?color(35,145,190):
-                           kind==1?color(55,155,105):
-                           kind==2?color(160,115,55):
-                           kind==4?color(24,28,36):color(105,100,175);
-    bool ok=psre_m032_fill_rect(x,y,42,34,tile);
-    ok=psre_m032_draw_rect(x,y,42,34,color(220,230,240))&&ok;
-    if(kind==0) {
-        ok=psre_m032_fill_rect(x+9,y+7,24,18,color(235,245,250))&&ok;
-        ok=psre_m032_draw_line(x+13,y+12,x+29,y+12,color(35,145,190))&&ok;
-        ok=psre_m032_draw_line(x+13,y+17,x+25,y+17,color(35,145,190))&&ok;
-    } else if(kind==1) {
-        ok=psre_m032_draw_circle(x+21,y+17,10,color(245,245,245))&&ok;
-        ok=psre_m032_draw_line(x+21,y+8,x+21,y+26,color(245,245,245))&&ok;
-    } else if(kind==4) {
-        ok=text(">_",x+13,y+13,24,12,color(120,235,150))&&ok;
-    } else if(kind==2) {
-        ok=psre_m032_fill_rect(x+8,y+8,26,18,color(245,220,160))&&ok;
-        ok=psre_m032_draw_rect(x+8,y+8,26,18,color(75,55,35))&&ok;
-    } else {
-        ok=psre_m032_draw_circle(x+21,y+17,10,color(245,245,245))&&ok;
-        ok=psre_m032_draw_circle(x+21,y+17,4,color(245,245,245))&&ok;
-    }
-    {   /* centered under the 42 px tile; a 12-char label needs 107 px (old 68 px box dropped letters) */
-        uint32_t lw=psre_m033_measure(label,PSRE_M033_FONT_8X8,1).width;
-        int32_t lx=x+21-(int32_t)lw/2; if(lx<2)lx=2;
-        ok=text(label,lx,y+38,lw+10u,12,color(245,248,252))&&ok;
-    }
+    bool ok=psre_m062_tile(x,y,44,kind_color(kind));
+    ok=draw_glyph(kind,x,y,44)&&ok;
+    uint32_t lw=psre_m033_measure(label,PSRE_M033_FONT_8X8,1).width;
+    int32_t lx=x+22-(int32_t)lw/2; if(lx<2)lx=2;
+    ok=text_shadow(label,lx,y+51,lw+10u,12,color(248,251,255))&&ok;
     return ok;
 }
 
@@ -107,15 +168,9 @@ bool psre_m035_draw_desktop(void) {
     if(!status.initialized || !psre_m031_get()->available)return false;
     const psre_m031_framebuffer_t *fb=psre_m031_get();
     uint32_t h=(uint32_t)fb->height;
-    bool ok=true;
-    /* Restrained dark-blue wallpaper with a geometric accent. */
-    ok=psre_m032_fill_rect(0,0,(int32_t)fb->width,(int32_t)fb->height,
-                           color(22,39,64))&&ok;
-    ok=psre_m032_fill_circle((int32_t)(fb->width*3u/4u),
-                             (int32_t)(fb->height/3u),
-                             (int32_t)(fb->height/5u),color(29,55,86))&&ok;
-    ok=text("PORTABLE SYSTEM RECOVERY ENVIRONMENT",18,14,
-            (uint32_t)fb->width-36u,12,color(185,205,225))&&ok;
+    bool ok=psre_m062_draw_background();                       /* modern aurora wallpaper (cached) */
+    ok=text_shadow("PORTABLE SYSTEM RECOVERY ENVIRONMENT",18,14,
+                   (uint32_t)fb->width-36u,12,color(205,222,245))&&ok;
     if(fb->width>=180u && h>TASKBAR_HEIGHT+70u) {
         ok=draw_icon(24,54,"Recovery",0)&&ok;
         ok=draw_icon(24,132,"System Info",1)&&ok;
@@ -128,41 +183,50 @@ static bool draw_taskbar_and_menu(void) {
     uint32_t w=screen_width(),h=screen_height();
     if(w<100u || h<TASKBAR_HEIGHT+20u)return false;
     int32_t y=(int32_t)h-TASKBAR_HEIGHT;
-    bool ok=psre_m032_fill_rect(0,y,(int32_t)w,TASKBAR_HEIGHT,color(12,20,34));
-    ok=psre_m032_draw_line(0,y,(int32_t)w-1,y,color(65,105,145))&&ok;
-    ok=psre_m032_fill_rect(7,y+4,START_WIDTH,22,
-                           status.start_menu_open?color(45,115,155):color(34,75,105))&&ok;
-    ok=text("PSRE",25,y+11,50,12,color(255,255,255))&&ok;
-    /* Taskbar quick-launch indicators. */
-    ok=psre_m032_fill_rect(96,y+7,18,16,color(35,145,190))&&ok;
-    ok=psre_m032_fill_rect(122,y+7,18,16,color(55,155,105))&&ok;
-    ok=psre_m032_fill_rect(148,y+7,18,16,color(160,115,55))&&ok;
-    ok=psre_m032_fill_rect(174,y+7,18,16,color(24,28,36))&&ok;
-    ok=psre_m032_draw_rect(174,y+7,18,16,color(120,235,150))&&ok;
-    ok=text(">",179,y+11,10,12,color(120,235,150))&&ok;
+    bool ok=true;
+    /* soft shadow cast upwards by the bar, then the frosted-glass bar itself */
+    static const uint8_t fade[6]={58,40,27,17,9,4};
+    for(int32_t i=0;i<6;++i) ok=psre_m062_blend(0,y-1-i,(int32_t)w,1,color(0,0,0),fade[i])&&ok;
+    ok=psre_m062_blend(0,y,(int32_t)w,TASKBAR_HEIGHT,color(10,16,34),214)&&ok;
+    ok=psre_m062_blend(0,y,(int32_t)w,TASKBAR_HEIGHT/2,color(255,255,255),20)&&ok;
+    ok=psre_m062_blend(0,y,(int32_t)w,1,color(255,255,255),95)&&ok;
+    /* Start button: raised pill, pushed in while the menu is open */
+    ok=psre_m062_button(7,y+3,START_WIDTH,24,color(45,120,215),
+                        status.start_menu_open?PSRE_M062_BTN_PRESSED:PSRE_M062_BTN_NORMAL)&&ok;
+    ok=text_shadow("PSRE",25,y+(status.start_menu_open?9:8),50,12,color(255,255,255))&&ok;
+    /* quick launch: small glossy tiles */
+    ok=psre_m062_tile(94,y+4,22,kind_color(0))&&ok; ok=draw_glyph(0,94,y+4,22)&&ok;
+    ok=psre_m062_tile(120,y+4,22,kind_color(1))&&ok; ok=draw_glyph(1,120,y+4,22)&&ok;
+    ok=psre_m062_tile(146,y+4,22,kind_color(2))&&ok; ok=draw_glyph(2,146,y+4,22)&&ok;
+    ok=psre_m062_tile(172,y+4,22,kind_color(4))&&ok; ok=draw_glyph(4,172,y+4,22)&&ok;
+    /* clock in a sunken tray */
     char clock[9];make_clock(clock);
-    int32_t clock_x=(int32_t)w-88;
-    ok=text(clock,clock_x,y+(psre_m033_ui_large()?8:11),80,12,color(230,238,248))&&ok;
+    ok=psre_m062_inset((int32_t)w-98,y+4,90,22,color(8,13,26))&&ok;
+    ok=text_shadow(clock,(int32_t)w-88,y+(psre_m033_ui_large()?8:11),80,12,color(225,236,250))&&ok;
 
     if(status.start_menu_open) {
         int32_t menu_y=y-(int32_t)(MENU_ROW_HEIGHT*MENU_ITEMS)-8;
         if(menu_y<4)menu_y=4;
-        ok=psre_m032_fill_rect(8,menu_y,MENU_WIDTH,
-                               (int32_t)(MENU_ROW_HEIGHT*MENU_ITEMS+8u),
-                               color(20,34,53))&&ok;
-        ok=psre_m032_draw_rect(8,menu_y,MENU_WIDTH,
-                               (int32_t)(MENU_ROW_HEIGHT*MENU_ITEMS+8u),
-                               color(85,135,175))&&ok;
+        int32_t mh=(int32_t)(MENU_ROW_HEIGHT*MENU_ITEMS+8u);
+        ok=psre_m062_shadow(8,menu_y,MENU_WIDTH,mh,9,3,5,120)&&ok;
+        ok=psre_m062_round_gradient(8,menu_y,MENU_WIDTH,mh,8,PSRE_M062_CORNER_ALL,color(92,132,190),color(40,62,100))&&ok;
+        ok=psre_m062_round_gradient(9,menu_y+1,MENU_WIDTH-2,mh-2,7,PSRE_M062_CORNER_ALL,color(34,48,80),color(14,22,42))&&ok;
+        ok=psre_m062_round_blend(10,menu_y+2,MENU_WIDTH-4,(mh-4)/3,6,PSRE_M062_CORNER_TOP,color(255,255,255),16)&&ok;
         static const char *labels[MENU_ITEMS]={
             "Recovery Manager","System Information","USB Device Manager","Settings","File Explorer","Terminal"
         };
+        static const uint8_t kinds[MENU_ITEMS]={0,1,2,3,5,4};
         for(uint8_t i=0;i<MENU_ITEMS;++i) {
             int32_t row_y=menu_y+4+(int32_t)i*MENU_ROW_HEIGHT;
-            if(i==status.selected_menu_item)
-                ok=psre_m032_fill_rect(13,row_y,MENU_WIDTH-10,MENU_ROW_HEIGHT-2,
-                                       color(43,91,132))&&ok;
-            ok=text(labels[i],23,row_y+10,MENU_WIDTH-30,12,
-                    color(242,246,250))&&ok;
+            if(i==status.selected_menu_item) {
+                ok=psre_m062_round_gradient(13,row_y,MENU_WIDTH-10,MENU_ROW_HEIGHT-2,6,PSRE_M062_CORNER_ALL,
+                                            color(70,140,225),color(32,88,170))&&ok;
+                ok=psre_m062_round_blend(14,row_y+1,MENU_WIDTH-12,(MENU_ROW_HEIGHT-4)/2,5,PSRE_M062_CORNER_TOP,color(255,255,255),40)&&ok;
+            }
+            ok=psre_m062_tile(19,row_y+3,22,kind_color(kinds[i]))&&ok;
+            ok=draw_glyph(kinds[i],19,row_y+3,22)&&ok;
+            ok=text_shadow(labels[i],50,row_y+(psre_m033_ui_large()?9:10),MENU_WIDTH-58,12,
+                           color(244,248,252))&&ok;
         }
     }
     ++status.redraws;
@@ -175,8 +239,14 @@ static bool shell_overlay(void) {
     bool ok=psre_m038_render();
     ok=psre_m040_render()&&ok;
     ok=psre_m061_render()&&ok;
+    ok=psre_m067_render()&&ok;                 /* USB/input diagnostics (opens by itself while input is missing) */
     ok=draw_taskbar_and_menu()&&ok;
     return ok;
+}
+bool psre_m035_refresh_clock(void) {
+    if(!status.initialized)return false;
+    if(psre_pit_ticks()/100u==status.uptime_seconds)return false;   /* the clock already shows this second */
+    return psre_m034_render();                                      /* draws the new time (make_clock updates uptime_seconds) */
 }
 bool psre_m035_render(void) {
     if(!status.initialized)return false;
@@ -223,7 +293,8 @@ bool psre_m035_initialize(void) {
         return false;
     }
     serial_write("[M035] GUI shell initialized.\n");
-    return psre_m035_render();
+    (void)psre_m035_render();        /* a drawing hiccup must never make the whole GUI look failed */
+    return true;
 }
 static bool point_in(int32_t x,int32_t y,int32_t rx,int32_t ry,int32_t rw,int32_t rh) {
     return x>=rx && y>=ry && x<rx+rw && y<ry+rh;
@@ -301,6 +372,15 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
 bool psre_m035_handle_event(const psre_input_event_t *event) {
     if(!status.initialized || !event)return false;
     ++status.input_events;
+    /* diagnostics panel: F12 toggles, Esc closes, a click on its title closes */
+    if(event->type==PSRE_INPUT_KEY_DOWN && event->code==0x45u) { psre_m067_toggle(); (void)psre_m034_render(); return true; }
+    if(event->type==PSRE_INPUT_KEY_DOWN && event->code==0x29u && !status.start_menu_open && psre_m067_visible()) {
+        psre_m067_hide(); (void)psre_m034_render(); return true;
+    }
+    if(event->type==PSRE_INPUT_MOUSE_BUTTON_DOWN) {
+        const psre_m034_status_t *wmp=psre_m034_get_status();
+        if(wmp && psre_m067_hit_title(wmp->cursor_x,wmp->cursor_y)) { psre_m067_hide(); (void)psre_m034_render(); return true; }
+    }
     if(event->type==PSRE_INPUT_KEY_DOWN && event->code==0x17u &&      /* Ctrl+Alt+T opens the terminal */
        (event->modifiers&0x11u) && (event->modifiers&0x44u))
         return psre_m035_launch_app(PSRE_M035_APP_TERMINAL);
@@ -342,10 +422,10 @@ bool psre_m035_handle_event(const psre_input_event_t *event) {
                 status.start_menu_open=false;
             }
         }
-        if(point_in(x,y,24,54,68,58))return psre_m035_launch_app(PSRE_M035_APP_RECOVERY);
-        if(point_in(x,y,24,132,68,58))return psre_m035_launch_app(PSRE_M035_APP_SYSTEM_INFO);
-        if(point_in(x,y,24,210,68,58))return psre_m035_launch_app(PSRE_M035_APP_USB_MANAGER);
-        if(screen_height()>340u && point_in(x,y,24,288,68,58))return psre_m035_launch_app(PSRE_M035_APP_TERMINAL);
+        if(point_in(x,y,24,54,68,68))return psre_m035_launch_app(PSRE_M035_APP_RECOVERY);
+        if(point_in(x,y,24,132,68,68))return psre_m035_launch_app(PSRE_M035_APP_SYSTEM_INFO);
+        if(point_in(x,y,24,210,68,68))return psre_m035_launch_app(PSRE_M035_APP_USB_MANAGER);
+        if(screen_height()>340u && point_in(x,y,24,288,68,68))return psre_m035_launch_app(PSRE_M035_APP_TERMINAL);
         if(point_in(x,y,94,task_y+4,22,22))return psre_m035_launch_app(PSRE_M035_APP_RECOVERY);
         if(point_in(x,y,120,task_y+4,22,22))return psre_m035_launch_app(PSRE_M035_APP_SYSTEM_INFO);
         if(point_in(x,y,146,task_y+4,22,22))return psre_m035_launch_app(PSRE_M035_APP_USB_MANAGER);

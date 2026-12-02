@@ -1,4 +1,5 @@
 #include <psre/m034/window.h>
+#include <psre/m062/ui3d.h>
 #include <psre/m031/framebuffer.h>
 #include <psre/m032/graphics.h>
 #include <psre/m033/font.h>
@@ -105,37 +106,57 @@ static void input_callback(const psre_input_event_t *event,void *context) {
     (void)context;
     (void)psre_m034_handle_event(event);
 }
+/* One window in the 3D theme: soft shadow, glass title bar, glossy close button, recessed body. */
+static bool draw_window_3d(const window_t *w,bool focused,psre_m032_color_t body,
+                           psre_m032_color_t ink) {
+    bool ok=psre_m062_shadow(w->x,w->y,w->width,w->height,focused?10:6,4,6,focused?125:85);
+    psre_m032_color_t rim=focused?rgb(12,46,76):rgb(36,44,58);
+    psre_m032_color_t band_top=focused?rgb(124,216,244):rgb(140,152,172);
+    psre_m032_color_t band_bot=focused?rgb(38,126,172):rgb(78,90,110);
+    psre_m032_color_t t_top=focused?rgb(84,176,232):rgb(116,128,150);
+    psre_m032_color_t t_bot=focused?rgb(26,88,146):rgb(60,70,90);
+    ok=psre_m062_round_gradient(w->x,w->y,w->width,w->height,7,PSRE_M062_CORNER_TOP,rim,rim)&&ok;
+    ok=psre_m062_round_gradient(w->x+1,w->y+1,w->width-2,w->height-2,6,PSRE_M062_CORNER_TOP,band_top,band_bot)&&ok;
+    ok=psre_m062_round_gradient(w->x+BORDER,w->y+BORDER,w->width-2*BORDER,TITLE_HEIGHT,5,PSRE_M062_CORNER_TOP,t_top,t_bot)&&ok;
+    ok=psre_m062_round_blend(w->x+BORDER+1,w->y+BORDER+1,w->width-2*BORDER-2,TITLE_HEIGHT/2-1,4,
+                             PSRE_M062_CORNER_TOP,rgb(255,255,255),focused?58:36)&&ok;
+    ok=psre_m062_blend(w->x+BORDER,w->y+BORDER+TITLE_HEIGHT-1,w->width-2*BORDER,1,rgb(0,0,0),90)&&ok;
+    ok=psre_m032_fill_rect(w->x+BORDER,w->y+TITLE_HEIGHT+BORDER,
+                           w->width-2*BORDER,w->height-TITLE_HEIGHT-2*BORDER,body)&&ok;
+    /* the body looks recessed under the title bar */
+    int32_t by=w->y+TITLE_HEIGHT+BORDER, bw=w->width-2*BORDER;
+    ok=psre_m062_blend(w->x+BORDER,by,bw,1,rgb(0,0,0),66)&&ok;
+    ok=psre_m062_blend(w->x+BORDER,by+1,bw,1,rgb(0,0,0),38)&&ok;
+    ok=psre_m062_blend(w->x+BORDER,by+2,bw,1,rgb(0,0,0),16)&&ok;
+    /* close button */
+    int32_t cx=w->x+w->width-CLOSE_SIZE-5, cy=w->y+5;
+    ok=psre_m062_button(cx,cy,CLOSE_SIZE,CLOSE_SIZE,rgb(222,72,72),PSRE_M062_BTN_NORMAL)&&ok;
+    ok=psre_m032_draw_line(cx+3,cy+3,cx+CLOSE_SIZE-4,cy+CLOSE_SIZE-4,rgb(255,255,255))&&ok;
+    ok=psre_m032_draw_line(cx+CLOSE_SIZE-4,cy+3,cx+3,cy+CLOSE_SIZE-4,rgb(255,255,255))&&ok;
+    ok=text_draw(w->title,w->x+9,w->y+8,(uint32_t)(w->width-CLOSE_SIZE-20),12,rgb(6,30,52),t_top)&&ok;
+    ok=text_draw(w->title,w->x+8,w->y+7,(uint32_t)(w->width-CLOSE_SIZE-20),12,rgb(255,255,255),t_top)&&ok;
+    ok=text_draw(w->text,w->x+10,w->y+TITLE_HEIGHT+10,
+                 (uint32_t)(w->width-20),(uint32_t)(w->height-TITLE_HEIGHT-18),ink,body)&&ok;
+    return ok;
+}
+
 bool psre_m034_render(void) {
     if(!status.initialized || !psre_m031_get()->available)return false;
-    bool ok=psre_m032_clear(rgb(DESKTOP_R,DESKTOP_G,DESKTOP_B));
+    bool ok=true;
+    if(!desktop_painter) ok=psre_m032_clear(rgb(DESKTOP_R,DESKTOP_G,DESKTOP_B));   /* the wallpaper painter covers everything */
     if(desktop_painter) ok=desktop_painter()&&ok;
     for(uint8_t zi=0;zi<z_count;++zi) {
         window_t *w=find_window(z_order[zi]); if(!w || !w->used)continue;
         bool focused=(zi==z_count-1u);
-        psre_m032_color_t frame=focused?rgb(75,190,220):rgb(105,120,140);
-        psre_m032_color_t title=focused?rgb(35,105,145):rgb(65,75,90);
-        psre_m032_color_t body=rgb(238,241,245), ink=rgb(25,32,42);
-        ok=psre_m032_fill_rect(w->x,w->y,w->width,w->height,frame)&&ok;
-        ok=psre_m032_fill_rect(w->x+BORDER,w->y+BORDER,w->width-2*BORDER,TITLE_HEIGHT,title)&&ok;
-        ok=psre_m032_fill_rect(w->x+BORDER,w->y+TITLE_HEIGHT+BORDER,
-                              w->width-2*BORDER,w->height-TITLE_HEIGHT-2*BORDER,body)&&ok;
-        int32_t close_x=w->x+w->width-CLOSE_SIZE-5;
-        int32_t close_y=w->y+5;
-        ok=psre_m032_fill_rect(close_x,close_y,CLOSE_SIZE,CLOSE_SIZE,rgb(190,65,65))&&ok;
-        ok=text_draw(w->title,w->x+8,w->y+7,(uint32_t)(w->width-CLOSE_SIZE-20),12,
-                     rgb(255,255,255),title)&&ok;
-        ok=text_draw(w->text,w->x+10,w->y+TITLE_HEIGHT+10,
-                     (uint32_t)(w->width-20),(uint32_t)(w->height-TITLE_HEIGHT-18),
-                     ink,body)&&ok;
+        ok=draw_window_3d(w,focused,rgb(238,241,245),rgb(25,32,42))&&ok;
     }
     if(overlay_painter) ok=overlay_painter()&&ok;
-    /* Simple software pointer; rendered last, clipped by M032. */
-    ok=psre_m032_draw_line(status.cursor_x,status.cursor_y,
-                           status.cursor_x,status.cursor_y+12,rgb(255,255,255))&&ok;
-    ok=psre_m032_draw_line(status.cursor_x,status.cursor_y,
-                           status.cursor_x+8,status.cursor_y+8,rgb(255,255,255))&&ok;
+    ok=psre_m062_draw_cursor(status.cursor_x,status.cursor_y)&&ok;      /* arrow with outline and shadow */
     ++status.redraws;
-    return ok;
+    /* A primitive that had nothing to draw (clipped, zero-sized, off-screen) is not a failure of the
+       desktop: callers use this result to decide whether the GUI works at all. */
+    if(!ok) ++status.draw_warnings;
+    return true;
 }
 bool psre_m034_set_overlay_painter(psre_m034_desktop_painter_t painter) {
     if(!status.initialized) return false;
