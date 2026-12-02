@@ -16,39 +16,49 @@ PSRE is a freestanding, x86_64 recovery operating environment that provides read
 
 Requires x86_64-elf-gcc, x86_64-elf-g++, GNU binutils, NASM, Limine binaries, and xorriso.
 
+```sh
 make
 make iso
 make run
 make test-m058
+```
 
-##Creating a Virtual Disk
+## Creating a Virtual Disk
 
 PSRE supports IDE ATA PIO disks containing a FAT32 volume. Use a raw disk image because the Makefile attaches the disk with format=raw,if=ide. The volume can be placed directly at LBA 0 (superfloppy) or within an MBR FAT32 partition.
 
 The following example creates a FAT32 virtual disk directly at LBA 0 on Linux:
 
+```sh
 mkdir -p build
 truncate -s 64M build/psre-disk.img
 mkfs.fat -F32 -n PSRE build/psre-disk.img
+```
 
 To add a test file using the 8.3 filename convention without mounting the disk, install mtools and run:
 
+```sh
 printf 'Hello from PSRE\n' >/tmp/README.TXT
 mcopy -i build/psre-disk.img /tmp/README.TXT ::/README.TXT
+```
 
 Alternatively, create a virtual disk with an MBR partition:
 
+```sh
 truncate -s 64M build/psre-disk.img
 parted -s build/psre-disk.img mklabel msdos mkpart primary fat32 1MiB 100%
 sudo losetup --find --partscan --show build/psre-disk.img
+```
 
 Record the loop-device path printed by the command, for example /dev/loop0. Format the first partition (/dev/loop0p1) with mkfs.fat -F32 -n PSRE /dev/loop0p1, add any required files, and detach the loop device:
 
+```sh
 sudo mkfs.fat -F32 -n PSRE /dev/loop0p1
 sudo mount /dev/loop0p1 /mnt
 sudo sh -c "printf 'Hello from PSRE\n' >/mnt/README.TXT"
 sudo umount /mnt
 sudo losetup -d /dev/loop0
+```
 
 Attaching a Virtual Disk While Running in QEMU
 
@@ -66,10 +76,12 @@ make run QEMU_DISK=./build/psre-disk.img QEMU_EXTRA="-rtc base=utc"
 
 After QEMU boots and the PSRE:/# serial prompt appears, inspect and mount the disk with the following commands:
 
+```sh
 info
 mount
 ls
 cat README.TXT
+```
 
 PSRE also detects FAT32 volumes during boot through storage initialization. In the graphical desktop, mount a volume using Recovery Manager -> Mount Volume, then browse it through File Explorer.
 
