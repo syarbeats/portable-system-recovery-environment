@@ -6,12 +6,6 @@ PSRE is a freestanding, x86_64 recovery operating environment that provides read
 
 <img width="1043" height="854" alt="image" src="https://github.com/user-attachments/assets/c10783d8-3fb0-4365-8440-b79a334f9c9c" />
 
-
-1.x86_64, UEFI/Limine boot
-2.C kernel core and C++ subsystem foundation
-3.Framebuffer desktop with serial fallback
-4.Cumulative recovery, storage, USB/xHCI, HID, GUI, and diagnostics milestones M001–M058
-
 ## Build
 
 Requires x86_64-elf-gcc, x86_64-elf-g++, GNU binutils, NASM, Limine binaries, and xorriso.
