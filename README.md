@@ -1,4 +1,4 @@
-#PSRE — Portable System Recovery Environment
+# PSRE — Portable System Recovery Environment
 
 Integrated Build 4.9.15 — M001–M058
 
@@ -12,7 +12,7 @@ PSRE is a freestanding, x86_64 recovery operating environment that provides read
 3.Framebuffer desktop with serial fallback
 4.Cumulative recovery, storage, USB/xHCI, HID, GUI, and diagnostics milestones M001–M058
 
-##Build
+## Build
 
 Requires x86_64-elf-gcc, x86_64-elf-g++, GNU binutils, NASM, Limine binaries, and xorriso.
 
