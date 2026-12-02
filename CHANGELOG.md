@@ -1,4 +1,13 @@
 
+## Unreleased — fix: clicking the PSRE (Start) button showed nothing
+Symptom: a click on the PSRE button in the taskbar did not open the Start menu (the handler existed in M035).
+Cause: `psre_m049_poll()` ran `psre_m030_poll()`, which already delivers every event to M034 and M035 through their M030
+subscriptions, and then drained the M030 FIFO and called `psre_m035_handle_event()` on each event a second time. One click
+toggled the menu open and straight back closed; keyboard events (menu navigation) were handled twice as well.
+- M049: the FIFO is still drained (it must not fill up) but events are no longer re-dispatched to the shell.
+- Tests: `tests/m049/test_poll_dispatch.c` (real M030/M034/M035 + `psre_m049_poll`, scripted HID source) fails on the old
+  code and passes now; run by `make test-m049`.
+
 ## Build 4.9.28 — fix: every USB device failed at "address device" on a real PC (Intel 8086:8C31)
 Evidence (photo of the diagnostics panel): xHCI running, devices seen on ports 1/3/5/7 (two LS, two HS), all four
 `FAIL address device`; keyboard and mouse never came up.
