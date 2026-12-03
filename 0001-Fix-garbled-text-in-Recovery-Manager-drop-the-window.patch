@@ -1,0 +1,33 @@
+From ddd7ca54ddf09e117a12798081fc84ca357ba1e0 Mon Sep 17 00:00:00 2001
+From: Syarif Hidayat <srf.hidayat@gmail.com>
+Date: Thu, 3 Dec 2026 09:14:06 +0000
+Subject: [PATCH 1/4] Fix garbled text in Recovery Manager: drop the window
+ body text
+
+The Recovery Manager window carried a multi-line body text (RECOVERY MANAGER /
+RAM workspace: M008 / Multi-file queue: M009 / queue-add PATH ...). M034 paints
+window text underneath the widgets, and M038 labels/buttons have transparent
+backgrounds, so that text showed through and overlapped the path box, both labels
+and the gaps between button rows. M041 owns the whole body, so the window text is
+now empty.
+---
+ kernel/src/m035/shell.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/src/m035/shell.c b/kernel/src/m035/shell.c
+index d885748..53b09ef 100644
+--- a/kernel/src/m035/shell.c
++++ b/kernel/src/m035/shell.c
+@@ -35,7 +35,8 @@ static const char *app_titles[PSRE_M035_APP_COUNT]={
+     "PSRE File Explorer","PSRE Terminal"
+ };
+ static const char *app_contents[PSRE_M035_APP_COUNT]={
+-    "RECOVERY MANAGER\n\nRAM workspace: M008\nMulti-file queue: M009\nSource media: READ ONLY\n\nSerial CLI: recover PATH\nqueue-add PATH\nqueue-export",
++    "",   /* Recovery Manager: M041 owns the whole body (path box, labels, buttons). Window body text would be
++             painted underneath those widgets and show through their transparent backgrounds. */
+     "SYSTEM INFORMATION\n\nArchitecture: x86_64\nBoot: UEFI / Limine\nGraphics: M031-M033\nWindow Manager: M034\nGUI Shell: M035\nApplication Framework: M036\n\nClock: system uptime",
+     "USB DEVICE MANAGER\n\nHost controller: xHCI foundation\nHID keyboard/mouse: M023-M030\n\nUSB Mass Storage: NOT IMPLEMENTED\nDevice inventory UI: foundation only",
+     "PSRE SETTINGS\n\nDisplay: Limine framebuffer\nTheme: Dark blue\nInput: USB HID via M030\nWindow system: M034\nApplication Framework: M036\n\nConfiguration persistence: planned",
+-- 
+2.43.0
+

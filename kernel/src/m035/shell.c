@@ -35,7 +35,8 @@ static const char *app_titles[PSRE_M035_APP_COUNT]={
     "PSRE File Explorer","PSRE Terminal"
 };
 static const char *app_contents[PSRE_M035_APP_COUNT]={
-    "RECOVERY MANAGER\n\nRAM workspace: M008\nMulti-file queue: M009\nSource media: READ ONLY\n\nSerial CLI: recover PATH\nqueue-add PATH\nqueue-export",
+    "",   /* Recovery Manager: M041 owns the whole body (path box, labels, buttons). Window body text would be
+             painted underneath those widgets and show through their transparent backgrounds. */
     "SYSTEM INFORMATION\n\nArchitecture: x86_64\nBoot: UEFI / Limine\nGraphics: M031-M033\nWindow Manager: M034\nGUI Shell: M035\nApplication Framework: M036\n\nClock: system uptime",
     "USB DEVICE MANAGER\n\nHost controller: xHCI foundation\nHID keyboard/mouse: M023-M030\n\nUSB Mass Storage: NOT IMPLEMENTED\nDevice inventory UI: foundation only",
     "PSRE SETTINGS\n\nDisplay: Limine framebuffer\nTheme: Dark blue\nInput: USB HID via M030\nWindow system: M034\nApplication Framework: M036\n\nConfiguration persistence: planned",

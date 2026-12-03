@@ -1,4 +1,15 @@
 
+## Unreleased — fix: garbled/overlapping text in the Recovery Manager window
+Symptom: "RECOVERY MANAGER / RAM workspace: M008 / Multi-file queue: M009 / queue-add PATH ..." showed through behind the path
+box, the two labels and between the button rows.
+Cause: the window carried that body text; M034 paints it under the widgets and M038 labels/buttons are transparent.
+- M035: the Recovery Manager window text is now empty (M041 owns the whole body).
+- M041: buttons are at least 170px wide (longest caption "Workspace Manifest"/"Pause / Resume Job" = 161px) and the window is
+  at least 560px wide when the screen allows, so captions keep padding.
+- Tests: `tests/m041/test_gui_launch.c` asserts the window has no body text (fails on the old code).
+- Note: the serial CLI hints that used to be in that text (`recover PATH`, `queue-add PATH`, `queue-export`) are in the serial
+  console `help`.
+
 ## Unreleased — Recovery Manager GUI scales with the screen size
 Before: a fixed 520x340 window with pixel-hardcoded buttons (fine in a 640x480 VM, tiny on a 1920x1080 physical PC).
 - M038: `psre_m038_get_client_size()` / `psre_m038_client_size_for_window()` expose the client-area size.

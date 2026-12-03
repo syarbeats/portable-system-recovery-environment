@@ -29,7 +29,7 @@ static void copy_text(char *dst,const char *src,uint32_t cap){
    The font is a fixed 8x8 bitmap, so text itself does not grow; the buttons around it do. */
 #define M041_BUTTONS 13
 #define M041_LABEL_H 16      /* M038 labels are always 16px tall */
-#define M041_MIN_BUTTON_W 150
+#define M041_MIN_BUTTON_W 170   /* longest caption is 18 chars = 161px of 8x8 text; keep a few px of padding */
 #define M041_MAX_COLS 4
 typedef struct {
     int32_t margin,gap,usable,tbh,y_info,y_status,y_btn,cols,rows,bw,bh,content_h;
@@ -65,9 +65,9 @@ static void button_pos(const layout_t *L,uint32_t i,int32_t *x,int32_t *y){
 }
 bool psre_m041_preferred_window_size(uint32_t screen_w,uint32_t screen_h,int32_t avail_h,int32_t *w,int32_t *h){
     if(!w||!h||screen_w<100u||screen_h<100u)return false;
-    /* ~55% of the screen width, but never below the classic 520px (when it fits) or above 960px. */
+    /* ~55% of the screen width, but never below 560px (3 columns of >=170px buttons) when it fits, or above 960px. */
     int32_t ww=(int32_t)(screen_w*55u/100u);
-    if(ww<520)ww=520;
+    if(ww<560)ww=560;
     if(ww>960)ww=960;
     if(ww>(int32_t)screen_w-40)ww=(int32_t)screen_w-40;
     if(ww<96)ww=96;

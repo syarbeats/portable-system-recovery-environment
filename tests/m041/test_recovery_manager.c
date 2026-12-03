@@ -76,6 +76,7 @@ int main(void){
    assert(rect[a].x+rect[a].w<=rect[b].x||rect[b].x+rect[b].w<=rect[a].x||
           rect[a].y+rect[a].h<=rect[b].y||rect[b].y+rect[b].h<=rect[a].y);
   if(client_w>=480)for(unsigned i=3;i<15;++i)assert(rect[i].w>=150);   /* long captions stay readable */
+  if(pass==1||pass==2)for(unsigned i=3;i<15;++i)assert(rect[i].w>=170);  /* roomy windows: 161px caption + padding */
  }
  /* the window grows with the screen, never exceeds it, and always fits above the taskbar */
  {
@@ -85,7 +86,7 @@ int main(void){
    assert(psre_m041_preferred_window_size(scr[i][0],scr[i][1],(int32_t)scr[i][1]-50,&pw,&ph));
    assert(pw<=(int32_t)scr[i][0]-40 && ph<=(int32_t)scr[i][1]-50 && ph>=64);
    assert(pw>=lastw);lastw=pw;                                         /* monotonic in screen width */
-   assert(pw>=520);
+   assert(pw>=560);
   }
   assert(pw==960);                                                    /* 2560x1440 hits the 960px cap */
   assert(psre_m041_preferred_window_size(1920,1080,1030,&pw,&ph)&&pw==960);

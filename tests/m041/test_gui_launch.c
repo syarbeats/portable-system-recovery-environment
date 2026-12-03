@@ -145,9 +145,13 @@ int main(int argc,char **argv){
     psre_m034_window_info_t wi; CHECK(psre_m034_get_window(ci.window,&wi));
     CHECK(wi.x>=0 && wi.y>=0 && wi.x+wi.width<=W && wi.y+wi.height<=H-30);
     CHECK(wi.width<=W-40 || W<=560);
-    int32_t want_w=W*55/100; if(want_w<520)want_w=520; if(want_w>960)want_w=960; if(want_w>W-40)want_w=W-40;
-    CHECK(wi.width==want_w);                                   /* ~55% of the screen, 520..960px   */
+    int32_t want_w=W*55/100; if(want_w<560)want_w=560; if(want_w>960)want_w=960; if(want_w>W-40)want_w=W-40;
+    CHECK(wi.width==want_w);                                   /* ~55% of the screen, 560..960px   */
     CHECK(wi.height>=272);                                     /* room for all rows                */
+    /* Window body text is painted UNDER the widgets and shows through their transparent backgrounds: the old
+       "RAM workspace: M008 / Multi-file queue: M009 / queue-add PATH ..." block overlapped the labels and the
+       gaps between button rows. M041 owns the whole body, so the window itself must carry no text. */
+    CHECK(wi.text[0]==0);
     printf("  %dx%d -> Recovery Manager window %dx%d at (%d,%d)\n",W,H,wi.width,wi.height,wi.x,wi.y);
 
     /* every widget lies inside the client area, and the 13 buttons do not overlap each other */
@@ -159,6 +163,8 @@ int main(int argc,char **argv){
     }
     for(unsigned a=3;a<16u;++a)for(unsigned b=a+1;b<16u;++b)
         CHECK(bx[a]+bw[a]<=bx[b]||bx[b]+bw[b]<=bx[a]||by[a]+bh[a]<=by[b]||by[b]+bh[b]<=by[a]);
+    /* the longest caption (18 chars = 161px of text) keeps padding inside its button */
+    for(unsigned a=3;a<16u;++a) CHECK(bw[a]>=170);
 
     /* the buttons inside the window must react too: click "Queue List" (button 6 = widget id 9) */
     CHECK(rm->actions==0u);
