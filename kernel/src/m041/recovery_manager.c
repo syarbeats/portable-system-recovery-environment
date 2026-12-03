@@ -23,6 +23,79 @@ static void copy_text(char *dst,const char *src,uint32_t cap){
     uint32_t i=0;if(!dst||!cap)return;
     while(src&&src[i]&&i+1<cap){dst[i]=src[i];++i;}dst[i]=0;
 }
+/* ---- Responsive layout --------------------------------------------------------------------------
+   Everything is derived from the client area the window actually has, so the same code serves a 640x480
+   VM and a 1920x1080 or 2560x1440 physical PC. Larger windows get larger margins, spacing and buttons.
+   The font is a fixed 8x8 bitmap, so text itself does not grow; the buttons around it do. */
+#define M041_BUTTONS 13
+#define M041_LABEL_H 16      /* M038 labels are always 16px tall */
+#define M041_MIN_BUTTON_W 150
+#define M041_MAX_COLS 4
+typedef struct {
+    int32_t margin,gap,usable,tbh,y_info,y_status,y_btn,cols,rows,bw,bh,content_h;
+} layout_t;
+static psre_m038_widget_id_t info_widget=PSRE_M038_INVALID_WIDGET;
+static void compute_layout(int32_t cw,int32_t ch,layout_t *L){
+    int32_t margin=8,gap=4,pref=22;
+    if(cw>=900){margin=16;gap=10;pref=40;}
+    else if(cw>=700){margin=14;gap=8;pref=34;}
+    else if(cw>=480){margin=10;gap=6;pref=26;}
+    int32_t usable=cw-2*margin;if(usable<24)usable=24;
+    int32_t cols=(usable+gap)/(M041_MIN_BUTTON_W+gap);
+    if(cols<1)cols=1;
+    if(cols>3)cols=3;
+    int32_t y_info=margin+pref+gap,y_status=y_info+M041_LABEL_H+2,y_btn=y_status+M041_LABEL_H+gap;
+    int32_t rows,bw,bh;
+    for(;;){
+        rows=(M041_BUTTONS+cols-1)/cols;
+        bw=(usable-(cols-1)*gap)/cols;
+        bh=(ch-y_btn-margin-(rows-1)*gap)/rows;
+        if(bh>pref)bh=pref;
+        /* Short window: add columns (down to ~60px wide) until the buttons are comfortably tall. */
+        if(bh>=22||cols>=M041_MAX_COLS||(usable-cols*gap)/(cols+1)<60)break;
+        ++cols;
+    }
+    if(bh<16)bh=16;
+    *L=(layout_t){.margin=margin,.gap=gap,.usable=usable,.tbh=pref,.y_info=y_info,.y_status=y_status,
+        .y_btn=y_btn,.cols=cols,.rows=rows,.bw=bw,.bh=bh,.content_h=y_btn+rows*bh+(rows-1)*gap+margin};
+}
+static void button_pos(const layout_t *L,uint32_t i,int32_t *x,int32_t *y){
+    *x=L->margin+(int32_t)(i%(uint32_t)L->cols)*(L->bw+L->gap);
+    *y=L->y_btn+(int32_t)(i/(uint32_t)L->cols)*(L->bh+L->gap);
+}
+bool psre_m041_preferred_window_size(uint32_t screen_w,uint32_t screen_h,int32_t avail_h,int32_t *w,int32_t *h){
+    if(!w||!h||screen_w<100u||screen_h<100u)return false;
+    /* ~55% of the screen width, but never below the classic 520px (when it fits) or above 960px. */
+    int32_t ww=(int32_t)(screen_w*55u/100u);
+    if(ww<520)ww=520;
+    if(ww>960)ww=960;
+    if(ww>(int32_t)screen_w-40)ww=(int32_t)screen_w-40;
+    if(ww<96)ww=96;
+    int32_t cw,ch;
+    if(!psre_m038_client_size_for_window(ww,1000,&cw,&ch))return false;
+    int32_t chrome=1000-ch;                   /* title bar + borders */
+    layout_t L;compute_layout(cw,100000,&L);
+    int32_t wh=L.content_h+chrome;
+    if(wh>avail_h)wh=avail_h;                 /* never taller than the space above the taskbar */
+    if(wh<64)wh=64;
+    *w=ww;*h=wh;return true;
+}
+bool psre_m041_relayout(void){
+    if(!state.initialized)return false;
+    int32_t cw,ch;layout_t L;bool ok=true;
+    if(!psre_m038_get_client_size(state.container,&cw,&ch))return false;
+    compute_layout(cw,ch,&L);
+    ok=psre_m038_set_geometry(state.container,state.path_widget,L.margin,L.margin,L.usable,L.tbh)&&ok;
+    ok=psre_m038_set_geometry(state.container,info_widget,L.margin,L.y_info,L.usable,M041_LABEL_H)&&ok;
+    ok=psre_m038_set_geometry(state.container,state.status_widget,L.margin,L.y_status,L.usable,M041_LABEL_H)&&ok;
+    for(uint32_t i=0;i<M041_BUTTONS;++i){
+        int32_t x,y;
+        if(buttons[i]==PSRE_M038_INVALID_WIDGET)continue;
+        button_pos(&L,i,&x,&y);
+        ok=psre_m038_set_geometry(state.container,buttons[i],x,y,L.bw,L.bh)&&ok;
+    }
+    return ok;
+}
 static void set_status(const char *s){
     if(state.initialized && state.status_widget!=PSRE_M038_INVALID_WIDGET)
         (void)psre_m038_set_text(state.container,state.status_widget,s);
@@ -37,6 +110,7 @@ static void action_callback(psre_m038_container_id_t c,psre_m038_widget_id_t w,v
 void psre_m041_reset(void){
     state=(psre_m041_status_t){.container=PSRE_M038_INVALID_CONTAINER,
       .path_widget=PSRE_M038_INVALID_WIDGET,.status_widget=PSRE_M038_INVALID_WIDGET};
+    info_widget=PSRE_M038_INVALID_WIDGET;
     for(uint32_t i=0;i<13;++i)buttons[i]=PSRE_M038_INVALID_WIDGET;
 }
 bool psre_m041_initialize(psre_m038_container_id_t container){
@@ -44,14 +118,17 @@ bool psre_m041_initialize(psre_m038_container_id_t container){
     if(!psre_m038_get_container(container,&ci)||!ci.used)return false;
     psre_m041_reset();
     state.container=container;
-    state.path_widget=psre_m038_add_textbox(container,"/",10,10,260,26,PSRE_M041_PATH_CAPACITY-1u);
+    int32_t cw,ch;layout_t L;
+    if(!psre_m038_get_client_size(container,&cw,&ch))return false;
+    compute_layout(cw,ch,&L);
+    state.path_widget=psre_m038_add_textbox(container,"/",L.margin,L.margin,L.usable,L.tbh,PSRE_M041_PATH_CAPACITY-1u);
     if(state.path_widget==PSRE_M038_INVALID_WIDGET)return false;
-    (void)psre_m038_add_label(container,"FAT32 / 8.3 paths | Source media: READ ONLY",10,42,330);
-    state.status_widget=psre_m038_add_label(container,"Ready. Mount a FAT32 volume to begin.",10,72,340);
+    info_widget=psre_m038_add_label(container,"FAT32 / 8.3 paths | Source media: READ ONLY",L.margin,L.y_info,(uint32_t)L.usable);
+    state.status_widget=psre_m038_add_label(container,"Ready. Mount a FAT32 volume to begin.",L.margin,L.y_status,(uint32_t)L.usable);
     if(state.status_widget==PSRE_M038_INVALID_WIDGET)return false;
-    for(uint32_t i=0;i<13;++i){
-        int32_t col=(int32_t)(i%2u),row=(int32_t)(i/2u);
-        buttons[i]=psre_m038_add_button(container,button_text[i],10+col*166,104+row*27,156,24,action_callback,(void *)(uintptr_t)i);
+    for(uint32_t i=0;i<M041_BUTTONS;++i){
+        int32_t x,y;button_pos(&L,i,&x,&y);
+        buttons[i]=psre_m038_add_button(container,button_text[i],x,y,L.bw,L.bh,action_callback,(void *)(uintptr_t)i);
         if(buttons[i]==PSRE_M038_INVALID_WIDGET) {
             /* The 11 recovery actions are essential. Pause/Resume and Retry (the last two, bottom row)
                are optional: a small window must not make the whole Recovery Manager fail to open. */

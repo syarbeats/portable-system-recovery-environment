@@ -56,6 +56,17 @@ static bool bounds_ok(container_t *c,int32_t x,int32_t y,int32_t w,int32_t h){
  return w>0&&h>0&&geometry(c,&wi,&ox,&oy,&cw,&ch)&&x>=0&&y>=0&&
         x<=cw-w&&y<=ch-h;
 }
+bool psre_m038_client_size_for_window(int32_t window_width,int32_t window_height,int32_t *client_width,int32_t *client_height){
+ if(!client_width||!client_height)return false;
+ *client_width=window_width-CONTENT_LEFT-CONTENT_RIGHT;
+ *client_height=window_height-CONTENT_TOP-CONTENT_BOTTOM;
+ return *client_width>0&&*client_height>0;
+}
+bool psre_m038_get_client_size(psre_m038_container_id_t id,int32_t *client_width,int32_t *client_height){
+ psre_m034_window_info_t wi;int32_t ox,oy;
+ if(!client_width||!client_height)return false;
+ return geometry(get_container(id),&wi,&ox,&oy,client_width,client_height);
+}
 static psre_m038_widget_id_t allocate(container_t *c,psre_m038_widget_type_t type,
                                        const char *text,int32_t x,int32_t y,int32_t w,int32_t h){
  if(!c||!text)return PSRE_M038_INVALID_WIDGET;

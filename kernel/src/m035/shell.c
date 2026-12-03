@@ -314,12 +314,11 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
         ww=sw>720u?680:(int32_t)sw-40;
         wh=sh>520u?400:(int32_t)sh-80;
     }
-    if(app==PSRE_M035_APP_RECOVERY && sh>420u) {
-        /* Recovery Manager lays out a path box, 2 labels and 13 buttons down to y=290 of the client
-           area. The default 300px window only has 274px of client area (title bar and border take 26),
-           so M038 rejected the last buttons, M041 failed to initialize and the app vanished. */
-        int32_t room=(int32_t)sh-TASKBAR_HEIGHT-20;
-        wh=room<340?room:340;
+    if(app==PSRE_M035_APP_RECOVERY) {
+        /* Recovery Manager scales with the screen: its window size comes from its own layout, which also
+           guarantees every button fits inside the window (see psre_m041_preferred_window_size). */
+        int32_t rw,rh;
+        if(psre_m041_preferred_window_size(sw,sh,(int32_t)sh-TASKBAR_HEIGHT-20,&rw,&rh)){ww=rw;wh=rh;}
     }
     if(ww<96)ww=96;
     if(wh<64)wh=64;

@@ -141,11 +141,44 @@ int main(int argc,char **argv){
     psre_m038_container_info_t ci; CHECK(psre_m038_get_container(rm->container,&ci)&&ci.used);
     CHECK(ci.widget_count==16u);                                /* path box, 2 labels, all 13 buttons */
 
-    /* the buttons inside the window must react too: click "Queue List" (button 6: column 0, row 3) */
+    /* the window is sized for this screen: inside it, above the taskbar, and larger on bigger screens */
     psre_m034_window_info_t wi; CHECK(psre_m034_get_window(ci.window,&wi));
+    CHECK(wi.x>=0 && wi.y>=0 && wi.x+wi.width<=W && wi.y+wi.height<=H-30);
+    CHECK(wi.width<=W-40 || W<=560);
+    int32_t want_w=W*55/100; if(want_w<520)want_w=520; if(want_w>960)want_w=960; if(want_w>W-40)want_w=W-40;
+    CHECK(wi.width==want_w);                                   /* ~55% of the screen, 520..960px   */
+    CHECK(wi.height>=272);                                     /* room for all rows                */
+    printf("  %dx%d -> Recovery Manager window %dx%d at (%d,%d)\n",W,H,wi.width,wi.height,wi.x,wi.y);
+
+    /* every widget lies inside the client area, and the 13 buttons do not overlap each other */
+    int32_t cw,chh; CHECK(psre_m038_get_client_size(rm->container,&cw,&chh));
+    int32_t bx[16],by[16],bw[16],bh[16];
+    for(unsigned id=0;id<16u;++id){
+        CHECK(psre_m038_get_widget_geometry(rm->container,(psre_m038_widget_id_t)id,&bx[id],&by[id],&bw[id],&bh[id]));
+        CHECK(bx[id]>=0 && by[id]>=0 && bx[id]+bw[id]<=cw && by[id]+bh[id]<=chh);
+    }
+    for(unsigned a=3;a<16u;++a)for(unsigned b=a+1;b<16u;++b)
+        CHECK(bx[a]+bw[a]<=bx[b]||bx[b]+bw[b]<=bx[a]||by[a]+bh[a]<=by[b]||by[b]+bh[b]<=by[a]);
+
+    /* the buttons inside the window must react too: click "Queue List" (button 6 = widget id 9) */
     CHECK(rm->actions==0u);
-    click_at(wi.x+2+10+78, wi.y+2+22+104+3*27+12);
+    click_at(wi.x+2+bx[9]+bw[9]/2, wi.y+2+22+by[9]+bh[9]/2);
     CHECK(rm->actions==1u && rm->last_action==PSRE_M041_ACTION_QUEUE_LIST && rm->successes==1u);
+
+    /* resizing the window and calling relayout re-flows the widgets: still inside, still not overlapping */
+    const int32_t resize[3][2]={{W-60,H-120},{600,330},{520,300}};
+    for(unsigned k=0;k<3u;++k){
+        int32_t nw=resize[k][0]<W?resize[k][0]:W, nh=resize[k][1]<H-30?resize[k][1]:H-30;
+        CHECK(psre_m034_set_size(ci.window,nw,nh));
+        CHECK(psre_m041_relayout());
+        CHECK(psre_m038_get_client_size(rm->container,&cw,&chh));
+        for(unsigned id=0;id<16u;++id){
+            CHECK(psre_m038_get_widget_geometry(rm->container,(psre_m038_widget_id_t)id,&bx[id],&by[id],&bw[id],&bh[id]));
+            CHECK(bx[id]>=0 && by[id]>=0 && bx[id]+bw[id]<=cw && by[id]+bh[id]<=chh);
+        }
+        for(unsigned a=3;a<16u;++a)for(unsigned b=a+1;b<16u;++b)
+            CHECK(bx[a]+bw[a]<=bx[b]||bx[b]+bw[b]<=bx[a]||by[a]+bh[a]<=by[b]||by[b]+bh[b]<=by[a]);
+    }
 
     printf("M041 GUI launch %dx%d: PASS (Recovery Manager opens from the PSRE menu)\n",W,H);
     return 0;

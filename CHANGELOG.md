@@ -1,4 +1,16 @@
 
+## Unreleased — Recovery Manager GUI scales with the screen size
+Before: a fixed 520x340 window with pixel-hardcoded buttons (fine in a 640x480 VM, tiny on a 1920x1080 physical PC).
+- M038: `psre_m038_get_client_size()` / `psre_m038_client_size_for_window()` expose the client-area size.
+- M041: layout is computed from the real client area (margin/gap/button height by size tier, 2-4 button columns each >=150px
+  wide, extra columns when the window is short). `psre_m041_preferred_window_size()` picks ~55% of the screen width
+  (520..960px) and exactly the height the layout needs, capped to the space above the taskbar; `psre_m041_relayout()` re-flows
+  all widgets after a window resize. Example: 640x480 -> 520x272, 1366x768 -> 751x340, 1920x1080 -> 960x392.
+- M035: the shell sizes the window with `psre_m041_preferred_window_size()` instead of constants.
+- The 8x8 bitmap font has a fixed advance, so text does not grow; buttons, spacing and the window do.
+- Tests: `tests/m041` checks widgets stay inside the client area and never overlap, relayout after resize, and the real
+  PSRE-menu -> window flow at 11 resolutions (640x480 .. 2560x1440).
+
 ## Unreleased — fix: "PSRE Recovery Manager" in the PSRE menu opened nothing
 Symptom: choosing Recovery Manager from the PSRE Start menu did nothing (no window, menu stayed open). The menu/click
 handlers were fine; every other app opened.
