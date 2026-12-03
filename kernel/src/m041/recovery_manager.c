@@ -52,7 +52,12 @@ bool psre_m041_initialize(psre_m038_container_id_t container){
     for(uint32_t i=0;i<13;++i){
         int32_t col=(int32_t)(i%2u),row=(int32_t)(i/2u);
         buttons[i]=psre_m038_add_button(container,button_text[i],10+col*166,104+row*27,156,24,action_callback,(void *)(uintptr_t)i);
-        if(buttons[i]==PSRE_M038_INVALID_WIDGET)return false;
+        if(buttons[i]==PSRE_M038_INVALID_WIDGET) {
+            /* The 11 recovery actions are essential. Pause/Resume and Retry (the last two, bottom row)
+               are optional: a small window must not make the whole Recovery Manager fail to open. */
+            if(i<11u)return false;
+            serial_write("[M041] Window too small for job-control buttons; skipped.\n");
+        }
     }
     if(!psre_m043_initialize(container))return false;
     state.initialized=true;

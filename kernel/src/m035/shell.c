@@ -314,6 +314,13 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
         ww=sw>720u?680:(int32_t)sw-40;
         wh=sh>520u?400:(int32_t)sh-80;
     }
+    if(app==PSRE_M035_APP_RECOVERY && sh>420u) {
+        /* Recovery Manager lays out a path box, 2 labels and 13 buttons down to y=290 of the client
+           area. The default 300px window only has 274px of client area (title bar and border take 26),
+           so M038 rejected the last buttons, M041 failed to initialize and the app vanished. */
+        int32_t room=(int32_t)sh-TASKBAR_HEIGHT-20;
+        wh=room<340?room:340;
+    }
     if(ww<96)ww=96;
     if(wh<64)wh=64;
     int32_t x=((int32_t)sw-ww)/2;
@@ -351,6 +358,7 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
     }
     if(app==PSRE_M035_APP_RECOVERY &&
        !psre_m041_initialize(app_containers[app])) {
+        serial_write("[M035] Recovery Manager GUI failed to initialize; window closed.\n");
         (void)psre_m036_stop(app_ids[app]);
         (void)psre_m038_destroy_container(app_containers[app]);
         app_containers[app]=PSRE_M038_INVALID_CONTAINER;
@@ -358,6 +366,7 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
     }
     if(app==PSRE_M035_APP_FILE_EXPLORER &&
        !psre_m042_initialize(app_containers[app])) {
+        serial_write("[M035] File Explorer GUI failed to initialize; window closed.\n");
         (void)psre_m036_stop(app_ids[app]);
         (void)psre_m038_destroy_container(app_containers[app]);
         app_containers[app]=PSRE_M038_INVALID_CONTAINER;

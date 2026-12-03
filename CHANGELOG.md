@@ -1,4 +1,16 @@
 
+## Unreleased — fix: "PSRE Recovery Manager" in the PSRE menu opened nothing
+Symptom: choosing Recovery Manager from the PSRE Start menu did nothing (no window, menu stayed open). The menu/click
+handlers were fine; every other app opened.
+Cause: M041 places 13 buttons down to y=290, but the 300px Recovery Manager window has only 274px of client area. M038 rejects
+widgets outside the client area, so `psre_m041_initialize()` returned false and `psre_m035_launch_app()` silently stopped the
+app and destroyed its window. The existing M035 test stubbed `psre_m041_initialize()` to always succeed, hiding this.
+- M035: Recovery Manager window is 340px tall (clamped to the screen); launch failures of Recovery Manager/File Explorer are
+  now logged to serial.
+- M041: the optional Pause/Resume and Retry buttons are skipped (not fatal) if a small window cannot fit them.
+- Tests: `tests/m041/test_gui_launch.c` drives the real input->shell->app stack (PSRE click, first menu row, button click) at
+  five resolutions; it fails on the old code. Run by `make test-m041`.
+
 ## Unreleased — fix: clicking the PSRE (Start) button showed nothing
 Symptom: a click on the PSRE button in the taskbar did not open the Start menu (the handler existed in M035).
 Cause: `psre_m049_poll()` ran `psre_m030_poll()`, which already delivers every event to M034 and M035 through their M030
