@@ -4,7 +4,8 @@ Integrated Build 4.9.15 — M001–M058
 
 PSRE is a freestanding, x86_64 recovery operating environment that provides read-only storage access, FAT32 filesystem recovery tools, USB and HID support, and a graphical desktop for diagnosing and recovering data from storage devices. It is designed to run as a bootable ISO in UEFI or BIOS environments and can be tested directly in QEMU. This project is a way to learn how an operating system works, especially since operating systems are often considered one of the least favorite subjects among Informatics students. I am motivated to develop this project to help students learn about operating systems and bridge the gap between the theoretical knowledge they gain in college and its practical implementation through real-world coding.
 
-<img width="1043" height="854" alt="image" src="https://github.com/user-attachments/assets/c10783d8-3fb0-4365-8440-b79a334f9c9c" />
+<img width="1047" height="855" alt="image" src="https://github.com/user-attachments/assets/4cce5343-5ee6-4570-a92d-1ee6009f6b0d" />
+
 
 ## Build
 
