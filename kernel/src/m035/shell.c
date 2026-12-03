@@ -35,7 +35,8 @@ static const char *app_titles[PSRE_M035_APP_COUNT]={
     "PSRE File Explorer","PSRE Terminal"
 };
 static const char *app_contents[PSRE_M035_APP_COUNT]={
-    "RECOVERY MANAGER\n\nRAM workspace: M008\nMulti-file queue: M009\nSource media: READ ONLY\n\nSerial CLI: recover PATH\nqueue-add PATH\nqueue-export",
+    "",   /* Recovery Manager: M041 owns the whole body (path box, labels, buttons). Window body text would be
+             painted underneath those widgets and show through their transparent backgrounds. */
     "SYSTEM INFORMATION\n\nArchitecture: x86_64\nBoot: UEFI / Limine\nGraphics: M031-M033\nWindow Manager: M034\nGUI Shell: M035\nApplication Framework: M036\n\nClock: system uptime",
     "USB DEVICE MANAGER\n\nHost controller: xHCI foundation\nHID keyboard/mouse: M023-M030\n\nUSB Mass Storage: NOT IMPLEMENTED\nDevice inventory UI: foundation only",
     "PSRE SETTINGS\n\nDisplay: Limine framebuffer\nTheme: Dark blue\nInput: USB HID via M030\nWindow system: M034\nApplication Framework: M036\n\nConfiguration persistence: planned",
@@ -314,6 +315,12 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
         ww=sw>720u?680:(int32_t)sw-40;
         wh=sh>520u?400:(int32_t)sh-80;
     }
+    if(app==PSRE_M035_APP_RECOVERY) {
+        /* Recovery Manager scales with the screen: its window size comes from its own layout, which also
+           guarantees every button fits inside the window (see psre_m041_preferred_window_size). */
+        int32_t rw,rh;
+        if(psre_m041_preferred_window_size(sw,sh,(int32_t)sh-TASKBAR_HEIGHT-20,&rw,&rh)){ww=rw;wh=rh;}
+    }
     if(ww<96)ww=96;
     if(wh<64)wh=64;
     int32_t x=((int32_t)sw-ww)/2;
@@ -351,6 +358,7 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
     }
     if(app==PSRE_M035_APP_RECOVERY &&
        !psre_m041_initialize(app_containers[app])) {
+        serial_write("[M035] Recovery Manager GUI failed to initialize; window closed.\n");
         (void)psre_m036_stop(app_ids[app]);
         (void)psre_m038_destroy_container(app_containers[app]);
         app_containers[app]=PSRE_M038_INVALID_CONTAINER;
@@ -358,6 +366,7 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
     }
     if(app==PSRE_M035_APP_FILE_EXPLORER &&
        !psre_m042_initialize(app_containers[app])) {
+        serial_write("[M035] File Explorer GUI failed to initialize; window closed.\n");
         (void)psre_m036_stop(app_ids[app]);
         (void)psre_m038_destroy_container(app_containers[app]);
         app_containers[app]=PSRE_M038_INVALID_CONTAINER;

@@ -1,4 +1,39 @@
 
+## Unreleased — fix: garbled/overlapping text in the Recovery Manager window
+Symptom: "RECOVERY MANAGER / RAM workspace: M008 / Multi-file queue: M009 / queue-add PATH ..." showed through behind the path
+box, the two labels and between the button rows.
+Cause: the window carried that body text; M034 paints it under the widgets and M038 labels/buttons are transparent.
+- M035: the Recovery Manager window text is now empty (M041 owns the whole body).
+- M041: buttons are at least 170px wide (longest caption "Workspace Manifest"/"Pause / Resume Job" = 161px) and the window is
+  at least 560px wide when the screen allows, so captions keep padding.
+- Tests: `tests/m041/test_gui_launch.c` asserts the window has no body text (fails on the old code).
+- Note: the serial CLI hints that used to be in that text (`recover PATH`, `queue-add PATH`, `queue-export`) are in the serial
+  console `help`.
+
+## Unreleased — Recovery Manager GUI scales with the screen size
+Before: a fixed 520x340 window with pixel-hardcoded buttons (fine in a 640x480 VM, tiny on a 1920x1080 physical PC).
+- M038: `psre_m038_get_client_size()` / `psre_m038_client_size_for_window()` expose the client-area size.
+- M041: layout is computed from the real client area (margin/gap/button height by size tier, 2-4 button columns each >=150px
+  wide, extra columns when the window is short). `psre_m041_preferred_window_size()` picks ~55% of the screen width
+  (520..960px) and exactly the height the layout needs, capped to the space above the taskbar; `psre_m041_relayout()` re-flows
+  all widgets after a window resize. Example: 640x480 -> 520x272, 1366x768 -> 751x340, 1920x1080 -> 960x392.
+- M035: the shell sizes the window with `psre_m041_preferred_window_size()` instead of constants.
+- The 8x8 bitmap font has a fixed advance, so text does not grow; buttons, spacing and the window do.
+- Tests: `tests/m041` checks widgets stay inside the client area and never overlap, relayout after resize, and the real
+  PSRE-menu -> window flow at 11 resolutions (640x480 .. 2560x1440).
+
+## Unreleased — fix: "PSRE Recovery Manager" in the PSRE menu opened nothing
+Symptom: choosing Recovery Manager from the PSRE Start menu did nothing (no window, menu stayed open). The menu/click
+handlers were fine; every other app opened.
+Cause: M041 places 13 buttons down to y=290, but the 300px Recovery Manager window has only 274px of client area. M038 rejects
+widgets outside the client area, so `psre_m041_initialize()` returned false and `psre_m035_launch_app()` silently stopped the
+app and destroyed its window. The existing M035 test stubbed `psre_m041_initialize()` to always succeed, hiding this.
+- M035: Recovery Manager window is 340px tall (clamped to the screen); launch failures of Recovery Manager/File Explorer are
+  now logged to serial.
+- M041: the optional Pause/Resume and Retry buttons are skipped (not fatal) if a small window cannot fit them.
+- Tests: `tests/m041/test_gui_launch.c` drives the real input->shell->app stack (PSRE click, first menu row, button click) at
+  five resolutions; it fails on the old code. Run by `make test-m041`.
+
 ## Unreleased — fix: clicking the PSRE (Start) button showed nothing
 Symptom: a click on the PSRE button in the taskbar did not open the Start menu (the handler existed in M035).
 Cause: `psre_m049_poll()` ran `psre_m030_poll()`, which already delivers every event to M034 and M035 through their M030

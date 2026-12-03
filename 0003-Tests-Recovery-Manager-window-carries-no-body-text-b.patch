@@ -1,0 +1,67 @@
+From 5832f10751f76074672897763d66582ae1d248e9 Mon Sep 17 00:00:00 2001
+From: Syarif Hidayat <srf.hidayat@gmail.com>
+Date: Thu, 3 Dec 2026 09:14:06 +0000
+Subject: [PATCH 3/4] Tests: Recovery Manager window carries no body text;
+ buttons keep caption padding
+
+test_gui_launch: window text must be empty (fails on the old code), buttons >=170px,
+width formula uses the 560px minimum. test_recovery_manager: same minimum and
+>=170px buttons in roomy windows.
+---
+ tests/m041/test_gui_launch.c       | 10 ++++++++--
+ tests/m041/test_recovery_manager.c |  3 ++-
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/tests/m041/test_gui_launch.c b/tests/m041/test_gui_launch.c
+index 983d051..0c65ad8 100644
+--- a/tests/m041/test_gui_launch.c
++++ b/tests/m041/test_gui_launch.c
+@@ -145,9 +145,13 @@ int main(int argc,char **argv){
+     psre_m034_window_info_t wi; CHECK(psre_m034_get_window(ci.window,&wi));
+     CHECK(wi.x>=0 && wi.y>=0 && wi.x+wi.width<=W && wi.y+wi.height<=H-30);
+     CHECK(wi.width<=W-40 || W<=560);
+-    int32_t want_w=W*55/100; if(want_w<520)want_w=520; if(want_w>960)want_w=960; if(want_w>W-40)want_w=W-40;
+-    CHECK(wi.width==want_w);                                   /* ~55% of the screen, 520..960px   */
++    int32_t want_w=W*55/100; if(want_w<560)want_w=560; if(want_w>960)want_w=960; if(want_w>W-40)want_w=W-40;
++    CHECK(wi.width==want_w);                                   /* ~55% of the screen, 560..960px   */
+     CHECK(wi.height>=272);                                     /* room for all rows                */
++    /* Window body text is painted UNDER the widgets and shows through their transparent backgrounds: the old
++       "RAM workspace: M008 / Multi-file queue: M009 / queue-add PATH ..." block overlapped the labels and the
++       gaps between button rows. M041 owns the whole body, so the window itself must carry no text. */
++    CHECK(wi.text[0]==0);
+     printf("  %dx%d -> Recovery Manager window %dx%d at (%d,%d)\n",W,H,wi.width,wi.height,wi.x,wi.y);
+ 
+     /* every widget lies inside the client area, and the 13 buttons do not overlap each other */
+@@ -159,6 +163,8 @@ int main(int argc,char **argv){
+     }
+     for(unsigned a=3;a<16u;++a)for(unsigned b=a+1;b<16u;++b)
+         CHECK(bx[a]+bw[a]<=bx[b]||bx[b]+bw[b]<=bx[a]||by[a]+bh[a]<=by[b]||by[b]+bh[b]<=by[a]);
++    /* the longest caption (18 chars = 161px of text) keeps padding inside its button */
++    for(unsigned a=3;a<16u;++a) CHECK(bw[a]>=170);
+ 
+     /* the buttons inside the window must react too: click "Queue List" (button 6 = widget id 9) */
+     CHECK(rm->actions==0u);
+diff --git a/tests/m041/test_recovery_manager.c b/tests/m041/test_recovery_manager.c
+index 9ae1d74..8ac1838 100644
+--- a/tests/m041/test_recovery_manager.c
++++ b/tests/m041/test_recovery_manager.c
+@@ -76,6 +76,7 @@ int main(void){
+    assert(rect[a].x+rect[a].w<=rect[b].x||rect[b].x+rect[b].w<=rect[a].x||
+           rect[a].y+rect[a].h<=rect[b].y||rect[b].y+rect[b].h<=rect[a].y);
+   if(client_w>=480)for(unsigned i=3;i<15;++i)assert(rect[i].w>=150);   /* long captions stay readable */
++  if(pass==1||pass==2)for(unsigned i=3;i<15;++i)assert(rect[i].w>=170);  /* roomy windows: 161px caption + padding */
+  }
+  /* the window grows with the screen, never exceeds it, and always fits above the taskbar */
+  {
+@@ -85,7 +86,7 @@ int main(void){
+    assert(psre_m041_preferred_window_size(scr[i][0],scr[i][1],(int32_t)scr[i][1]-50,&pw,&ph));
+    assert(pw<=(int32_t)scr[i][0]-40 && ph<=(int32_t)scr[i][1]-50 && ph>=64);
+    assert(pw>=lastw);lastw=pw;                                         /* monotonic in screen width */
+-   assert(pw>=520);
++   assert(pw>=560);
+   }
+   assert(pw==960);                                                    /* 2560x1440 hits the 960px cap */
+   assert(psre_m041_preferred_window_size(1920,1080,1030,&pw,&ph)&&pw==960);
+-- 
+2.43.0
+

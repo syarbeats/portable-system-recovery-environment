@@ -47,6 +47,11 @@ bool psre_m038_get_text(psre_m038_container_id_t container,psre_m038_widget_id_t
 bool psre_m038_set_checked(psre_m038_container_id_t container,psre_m038_widget_id_t widget,bool checked);
 bool psre_m038_is_checked(psre_m038_container_id_t container,psre_m038_widget_id_t widget,bool *checked);
 bool psre_m038_set_enabled(psre_m038_container_id_t container,psre_m038_widget_id_t widget,bool enabled);
+/* Widget coordinates are relative to the window's client area (inside the title bar and border). These
+   report its size so an app can lay its widgets out for the window it actually got. The first is pure
+   arithmetic for a window of the given size; the second reads a live container's window. */
+bool psre_m038_client_size_for_window(int32_t window_width,int32_t window_height,int32_t *client_width,int32_t *client_height);
+bool psre_m038_get_client_size(psre_m038_container_id_t container,int32_t *client_width,int32_t *client_height);
 bool psre_m038_get_widget_geometry(psre_m038_container_id_t container,psre_m038_widget_id_t widget,int32_t *x,int32_t *y,int32_t *width,int32_t *height);
 bool psre_m038_set_geometry(psre_m038_container_id_t container,psre_m038_widget_id_t widget,int32_t x,int32_t y,int32_t width,int32_t height);
 bool psre_m038_bring_to_front(psre_m038_container_id_t container,psre_m038_widget_id_t widget);

@@ -1,0 +1,55 @@
+From 98f17aa551621a52521b4c89789b114cbd175088 Mon Sep 17 00:00:00 2001
+From: Syarif Hidayat <srf.hidayat@gmail.com>
+Date: Thu, 3 Dec 2026 09:14:06 +0000
+Subject: [PATCH 2/4] Recovery Manager: keep padding around the longest button
+ captions
+
+'Workspace Manifest' and 'Pause / Resume Job' are 18 chars = 161px of text, but
+buttons were only 161px wide in a 520px window (zero padding). Require 170px per
+button column and a 560px minimum window width, so three columns keep >=174px.
+---
+ kernel/include/psre/m041/recovery_manager.h | 2 +-
+ kernel/src/m041/recovery_manager.c          | 6 +++---
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/kernel/include/psre/m041/recovery_manager.h b/kernel/include/psre/m041/recovery_manager.h
+index f893e64..10528d5 100644
+--- a/kernel/include/psre/m041/recovery_manager.h
++++ b/kernel/include/psre/m041/recovery_manager.h
+@@ -19,7 +19,7 @@ typedef struct {
+     psre_m041_action_t last_action;
+     char current_path[PSRE_M041_PATH_CAPACITY];
+ } psre_m041_status_t;
+-/* Window size for this screen: ~55% of the width (520..960px) and exactly as tall as the layout needs,
++/* Window size for this screen: ~55% of the width (560..960px) and exactly as tall as the layout needs,
+    limited to avail_h (the space above the taskbar). Use it when opening the Recovery Manager window. */
+ bool psre_m041_preferred_window_size(uint32_t screen_w,uint32_t screen_h,int32_t avail_h,int32_t *w,int32_t *h);
+ /* Re-flow every widget to the window's current client area (call after the window changes size). */
+diff --git a/kernel/src/m041/recovery_manager.c b/kernel/src/m041/recovery_manager.c
+index 227e163..99b334b 100644
+--- a/kernel/src/m041/recovery_manager.c
++++ b/kernel/src/m041/recovery_manager.c
+@@ -29,7 +29,7 @@ static void copy_text(char *dst,const char *src,uint32_t cap){
+    The font is a fixed 8x8 bitmap, so text itself does not grow; the buttons around it do. */
+ #define M041_BUTTONS 13
+ #define M041_LABEL_H 16      /* M038 labels are always 16px tall */
+-#define M041_MIN_BUTTON_W 150
++#define M041_MIN_BUTTON_W 170   /* longest caption is 18 chars = 161px of 8x8 text; keep a few px of padding */
+ #define M041_MAX_COLS 4
+ typedef struct {
+     int32_t margin,gap,usable,tbh,y_info,y_status,y_btn,cols,rows,bw,bh,content_h;
+@@ -65,9 +65,9 @@ static void button_pos(const layout_t *L,uint32_t i,int32_t *x,int32_t *y){
+ }
+ bool psre_m041_preferred_window_size(uint32_t screen_w,uint32_t screen_h,int32_t avail_h,int32_t *w,int32_t *h){
+     if(!w||!h||screen_w<100u||screen_h<100u)return false;
+-    /* ~55% of the screen width, but never below the classic 520px (when it fits) or above 960px. */
++    /* ~55% of the screen width, but never below 560px (3 columns of >=170px buttons) when it fits, or above 960px. */
+     int32_t ww=(int32_t)(screen_w*55u/100u);
+-    if(ww<520)ww=520;
++    if(ww<560)ww=560;
+     if(ww>960)ww=960;
+     if(ww>(int32_t)screen_w-40)ww=(int32_t)screen_w-40;
+     if(ww<96)ww=96;
+-- 
+2.43.0
+

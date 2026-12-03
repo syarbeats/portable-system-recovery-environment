@@ -19,6 +19,11 @@ typedef struct {
     psre_m041_action_t last_action;
     char current_path[PSRE_M041_PATH_CAPACITY];
 } psre_m041_status_t;
+/* Window size for this screen: ~55% of the width (560..960px) and exactly as tall as the layout needs,
+   limited to avail_h (the space above the taskbar). Use it when opening the Recovery Manager window. */
+bool psre_m041_preferred_window_size(uint32_t screen_w,uint32_t screen_h,int32_t avail_h,int32_t *w,int32_t *h);
+/* Re-flow every widget to the window's current client area (call after the window changes size). */
+bool psre_m041_relayout(void);
 bool psre_m041_initialize(psre_m038_container_id_t container);
 void psre_m041_reset(void);
 bool psre_m041_set_path(const char *path);

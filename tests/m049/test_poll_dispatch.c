@@ -36,6 +36,7 @@ uint64_t psre_pit_ticks(void){return 123456;}
 const char *psre_m007_get_cwd(void){return "/";}
 void psre_m006_execute(const char *l){(void)l;}
 bool psre_m041_initialize(psre_m038_container_id_t c){(void)c;return true;}
+bool psre_m041_preferred_window_size(uint32_t sw,uint32_t sh,int32_t avail,int32_t *w,int32_t *h){(void)sw;(void)sh;(void)avail;(void)w;(void)h;return false;}  /* shell falls back to its default size */
 bool psre_m042_initialize(psre_m038_container_id_t c){(void)c;return true;}
 bool psre_m042_handle_event(const psre_input_event_t *e){(void)e;return false;}
 #include <psre/m068/ps2.h>
