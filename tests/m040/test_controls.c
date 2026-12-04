@@ -25,4 +25,21 @@ int main(void){win=(psre_m034_window_info_t){.id=0,.x=10,.y=10,.width=420,.heigh
  psre_m040_control_id_t progress=psre_m040_create(0,PSRE_M040_PROGRESS,"Recovery progress",200,120,180,48);assert(progress!=255);assert(psre_m040_set_value(progress,45));assert(psre_m040_render_container(0)&&draws>0);
  input.mouse_x=win.x+2+10+30;input.mouse_y=win.y+24+180+20;psre_input_event_t click={.type=PSRE_INPUT_MOUSE_BUTTON_DOWN};assert(psre_m040_handle_event(&click));assert(psre_m040_get_value(slider,&v)&&v>=0&&v<=10);
  assert(psre_m040_set_modal(true,"Confirm","Continue recovery?"));assert(psre_m040_render());psre_input_event_t e={.type=PSRE_INPUT_KEY_DOWN,.code=0x28};assert(psre_m040_handle_event(&e));assert(!psre_m040_get_status()->modal_visible);
- assert(psre_m040_get_status()->control_count==5);puts("M040 advanced GUI controls host tests: PASS");return 0;}
+ assert(psre_m040_get_status()->control_count==5);
+ /* table headers/columns and geometry changes (used by apps that re-flow on window resize) */
+ assert(psre_m040_set_table_header(table,0,"NAME")&&psre_m040_set_table_header(table,1,"TYPE")&&psre_m040_set_table_header(table,2,"SIZE"));
+ assert(!psre_m040_set_table_header(table,3,"X")&&!psre_m040_set_table_header(slider,0,"X"));   /* 3 columns, tables only */
+ assert(psre_m040_set_table_columns(table,50,30));
+ assert(!psre_m040_set_table_columns(table,5,30)&&!psre_m040_set_table_columns(table,60,40)&&!psre_m040_set_table_columns(slider,50,30));
+ assert(psre_m040_render_container(0));                                                    /* headers + custom columns draw */
+ /* column 2 starts at 80% of the width: a click there still selects the row under the pointer */
+ input.mouse_x=win.x+2+200+190*85/100;input.mouse_y=win.y+24+10+22;
+ assert(psre_m040_handle_event(&table_click)&&psre_m040_get_table_selection(table,&selected)&&selected==0);
+ int32_t gx,gy,gw,gh;
+ assert(psre_m040_set_geometry(table,20,20,300,120)&&psre_m040_get_geometry(table,&gx,&gy,&gw,&gh)&&gx==20&&gy==20&&gw==300&&gh==120);
+ assert(!psre_m040_set_geometry(table,200,10,300,100));      /* x+w beyond the 416px client width */
+ assert(!psre_m040_set_geometry(table,10,200,100,100));      /* y+h beyond the 274px client height */
+ assert(!psre_m040_set_geometry(table,-1,0,100,100)&&!psre_m040_set_geometry(table,0,0,10,100));
+ assert(psre_m040_get_geometry(table,&gx,&gy,&gw,&gh)&&gx==20&&gw==300);                    /* failed calls change nothing */
+ assert(psre_m040_render_container(0));
+ puts("M040 advanced GUI controls host tests: PASS");return 0;}

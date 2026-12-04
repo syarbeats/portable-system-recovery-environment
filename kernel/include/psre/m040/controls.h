@@ -18,6 +18,13 @@ bool psre_m040_add_item(psre_m040_control_id_t id, const char *text);
 bool psre_m040_set_value(psre_m040_control_id_t id, int32_t value);
 bool psre_m040_get_value(psre_m040_control_id_t id, int32_t *value);
 bool psre_m040_set_range(psre_m040_control_id_t id, int32_t minimum, int32_t maximum);
+/* Move/resize a control (client-area coordinates, like psre_m040_create). Lets an app re-flow on resize. */
+bool psre_m040_set_geometry(psre_m040_control_id_t id, int32_t x, int32_t y, int32_t width, int32_t height);
+bool psre_m040_get_geometry(psre_m040_control_id_t id, int32_t *x, int32_t *y, int32_t *width, int32_t *height);
+/* Table only: per-column header captions (drawn aligned with the columns instead of the title string) and
+   the first two column widths in percent (third column gets the rest; default is three equal columns). */
+bool psre_m040_set_table_header(psre_m040_control_id_t id, uint8_t column, const char *text);
+bool psre_m040_set_table_columns(psre_m040_control_id_t id, uint8_t first_percent, uint8_t second_percent);
 bool psre_m040_set_table_cell(psre_m040_control_id_t id, uint8_t row, uint8_t column, const char *text);
 bool psre_m040_clear_table(psre_m040_control_id_t id);
 bool psre_m040_get_table_selection(psre_m040_control_id_t id, uint8_t *row);

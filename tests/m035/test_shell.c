@@ -26,6 +26,7 @@ static psre_m034_window_info_t win[8];
 bool psre_m041_initialize(psre_m038_container_id_t container){(void)container;return true;}
 bool psre_m041_preferred_window_size(uint32_t sw,uint32_t sh,int32_t avail,int32_t *w,int32_t *h){(void)sw;(void)sh;(void)avail;(void)w;(void)h;return false;}  /* shell falls back to its default size */
 bool psre_m042_initialize(psre_m038_container_id_t container){(void)container;return true;}
+bool psre_m042_preferred_window_size(uint32_t sw,uint32_t sh,int32_t avail,int32_t *w,int32_t *h){(void)sw;(void)sh;(void)avail;(void)w;(void)h;return false;}  /* shell falls back to its default size */
 bool psre_m042_handle_event(const psre_input_event_t *event){(void)event;return false;}
 const psre_m030_status_t *psre_m030_get_status(void){return &input_status;}
 bool psre_m030_subscribe(uint8_t type,psre_m030_event_callback_t cb,void *ctx,psre_m030_subscription_t *out){

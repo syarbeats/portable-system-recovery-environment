@@ -1,0 +1,35 @@
+From 91100212f3ddbc56e13798d3bfdd0ca2773ce1ac Mon Sep 17 00:00:00 2001
+From: Syarif Hidayat <srf.hidayat@gmail.com>
+Date: Fri, 4 Dec 2026 04:10:48 +0000
+Subject: [PATCH 6/6] Changelog: File Explorer UI tidy and responsive
+
+---
+ CHANGELOG.md | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ffb5797..232d4f3 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,4 +1,18 @@
+ 
++## Unreleased — File Explorer UI: tidy text and responsive to the screen size
++Symptoms (QEMU, 1024x768): the window body text ("PSRE FILE EXPLORER / FAT32 read-only browser ...") showed through the widgets,
++"Refresh" was clipped, a stray "NAME" row sat under the table header, header captions did not line up with the columns, the status
++message was cut off, the progress bar spilled out of its box, and nothing adapted to the screen.
++- M035: the File Explorer window carries no body text; its size comes from `psre_m042_preferred_window_size()`.
++- M042: layout computed from the real client area (tiers for margin/spacing/button height; six action buttons in one row or two;
++  checkbox beside a 190x34 progress box; status label two lines tall). The table shows 6/8/10/12 rows by screen height and pages by that
++  many rows (`page_rows`). Window ~55% of the screen width (560..960px). `psre_m042_relayout()` re-flows after a resize.
++  The stray "NAME" row is gone, and the status line is no longer cut after "Directory loaded:" (an off-by-one in the message builder).
++- M040: `psre_m040_set_table_header()` / `psre_m040_set_table_columns()` (headers aligned with the columns, name column 55%) and
++  `psre_m040_set_geometry()` / `psre_m040_get_geometry()`. Tables that do not use them look exactly as before.
++- Tests: `tests/m042/test_gui_launch.c` (11 resolutions + unmounted), extended `test_file_explorer.c` and `tests/m040`.
++- Example windows: 640x480 -> 560x310 (6 rows), 1024x768 -> 563x382 (10 rows), 1920x1080 -> 960x462 (12 rows).
++
+ ## Unreleased — fix: garbled/overlapping text in the Recovery Manager window
+ Symptom: "RECOVERY MANAGER / RAM workspace: M008 / Multi-file queue: M009 / queue-add PATH ..." showed through behind the path
+ box, the two labels and between the button rows.
+-- 
+2.43.0
+
