@@ -50,6 +50,7 @@ const psre_m068_status_t *psre_m068_get_status(void){return &s68;}
 bool psre_m041_initialize(psre_m038_container_id_t c){(void)c;return true;}
 bool psre_m041_preferred_window_size(uint32_t sw,uint32_t sh,int32_t avail,int32_t *w,int32_t *h){(void)sw;(void)sh;(void)avail;(void)w;(void)h;return false;}  /* shell falls back to its default size */
 bool psre_m042_initialize(psre_m038_container_id_t c){(void)c;return true;}
+bool psre_m042_preferred_window_size(uint32_t sw,uint32_t sh,int32_t avail,int32_t *w,int32_t *h){(void)sw;(void)sh;(void)avail;(void)w;(void)h;return false;}  /* shell falls back to its default size */
 bool psre_m042_handle_event(const psre_input_event_t*e){(void)e;return false;}
 
 #define CHECK(c) do{if(!(c)){printf("FAIL line %d (%s): %s\n",__LINE__,"desktop",#c);return 1;}}while(0)

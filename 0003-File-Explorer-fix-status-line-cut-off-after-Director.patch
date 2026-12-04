@@ -1,0 +1,28 @@
+From 4c23ff2548c6c25ebe737c24cc6e28748e396bb0 Mon Sep 17 00:00:00 2001
+From: Syarif Hidayat <srf.hidayat@gmail.com>
+Date: Fri, 4 Dec 2026 04:10:48 +0000
+Subject: [PATCH 3/6] File Explorer: fix status line cut off after 'Directory
+ loaded:'
+
+refresh() built the message with pos=19 although 'Directory loaded: ' is 18
+characters, leaving a NUL at index 18, so the entry counts never showed.
+---
+ kernel/src/m042/file_explorer.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/kernel/src/m042/file_explorer.c b/kernel/src/m042/file_explorer.c
+index 9b5ac0d..cd90b08 100644
+--- a/kernel/src/m042/file_explorer.c
++++ b/kernel/src/m042/file_explorer.c
+@@ -65,7 +65,7 @@ bool psre_m042_refresh(void){
+         }
+         char msg[96],n[12],t[12];dec(total,n);dec(count,t);
+         cp(msg,"Directory loaded: ",sizeof(msg));
+-        uint32_t pos=19;for(uint32_t i=0;t[i]&&pos+1<sizeof(msg);++i)msg[pos++]=t[i];   /* strlen("Directory loaded: ") */
++        uint32_t pos=18;for(uint32_t i=0;t[i]&&pos+1<sizeof(msg);++i)msg[pos++]=t[i];   /* strlen("Directory loaded: ") */
+         const char suffix[]=" entries cached / ";for(uint32_t i=0;suffix[i]&&pos+1<sizeof(msg);++i)msg[pos++]=suffix[i];
+         for(uint32_t i=0;n[i]&&pos+1<sizeof(msg);++i)msg[pos++]=n[i];
+         const char end[]=" total";for(uint32_t i=0;end[i]&&pos+1<sizeof(msg);++i)msg[pos++]=end[i];
+-- 
+2.43.0
+

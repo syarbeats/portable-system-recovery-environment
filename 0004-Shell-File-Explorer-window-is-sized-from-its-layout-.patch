@@ -1,0 +1,42 @@
+From 766d60cbe6f5d1ac3b22907988a7251c299bcf32 Mon Sep 17 00:00:00 2001
+From: Syarif Hidayat <srf.hidayat@gmail.com>
+Date: Fri, 4 Dec 2026 04:10:48 +0000
+Subject: [PATCH 4/6] Shell: File Explorer window is sized from its layout and
+ carries no body text
+
+The File Explorer window had body text (PSRE FILE EXPLORER / FAT32 read-only
+browser ...). M034 paints it under the widgets and M038/M040 widgets are
+transparent, so it showed through. M042 owns the whole body, so the text is empty,
+and the window size now comes from psre_m042_preferred_window_size().
+---
+ kernel/src/m035/shell.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/src/m035/shell.c b/kernel/src/m035/shell.c
+index 53b09ef..4e4fa77 100644
+--- a/kernel/src/m035/shell.c
++++ b/kernel/src/m035/shell.c
+@@ -40,7 +40,7 @@ static const char *app_contents[PSRE_M035_APP_COUNT]={
+     "SYSTEM INFORMATION\n\nArchitecture: x86_64\nBoot: UEFI / Limine\nGraphics: M031-M033\nWindow Manager: M034\nGUI Shell: M035\nApplication Framework: M036\n\nClock: system uptime",
+     "USB DEVICE MANAGER\n\nHost controller: xHCI foundation\nHID keyboard/mouse: M023-M030\n\nUSB Mass Storage: NOT IMPLEMENTED\nDevice inventory UI: foundation only",
+     "PSRE SETTINGS\n\nDisplay: Limine framebuffer\nTheme: Dark blue\nInput: USB HID via M030\nWindow system: M034\nApplication Framework: M036\n\nConfiguration persistence: planned",
+-    "PSRE FILE EXPLORER\n\nFAT32 read-only browser\n8.3 path navigation\nFile metadata and size\nRecovery staging to RAM\nMulti-file recovery queue",
++    "",   /* File Explorer: M042 owns the whole body (see the Recovery Manager entry above). */
+     ""
+ };
+ 
+@@ -321,6 +321,11 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
+         int32_t rw,rh;
+         if(psre_m041_preferred_window_size(sw,sh,(int32_t)sh-TASKBAR_HEIGHT-20,&rw,&rh)){ww=rw;wh=rh;}
+     }
++    if(app==PSRE_M035_APP_FILE_EXPLORER) {
++        /* File Explorer scales like the Recovery Manager: more table rows and roomier controls on bigger screens. */
++        int32_t fw,fh;
++        if(psre_m042_preferred_window_size(sw,sh,(int32_t)sh-TASKBAR_HEIGHT-20,&fw,&fh)){ww=fw;wh=fh;}
++    }
+     if(ww<96)ww=96;
+     if(wh<64)wh=64;
+     int32_t x=((int32_t)sw-ww)/2;
+-- 
+2.43.0
+

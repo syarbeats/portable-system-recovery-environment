@@ -1,0 +1,93 @@
+From 361d48b2f184e2ff8267732f6479b71cc548ef45 Mon Sep 17 00:00:00 2001
+From: Syarif Hidayat <srf.hidayat@gmail.com>
+Date: Fri, 4 Dec 2026 04:10:48 +0000
+Subject: [PATCH 1/6] M040: per-column table headers, column widths and set/get
+ geometry
+
+A table's header was a single title string padded with spaces while the data
+columns were three equal thirds, so header and cells did not line up. Add
+psre_m040_set_table_header() (drawn per column, with a separator line) and
+psre_m040_set_table_columns() (first two widths in percent). Add
+psre_m040_set_geometry()/get_geometry() so apps can re-flow controls after a
+window resize. Tables without headers/columns behave exactly as before.
+---
+ kernel/include/psre/m040/controls.h |  7 +++++++
+ kernel/src/m040/controls.c          | 29 ++++++++++++++++++++++++++---
+ 2 files changed, 33 insertions(+), 3 deletions(-)
+
+diff --git a/kernel/include/psre/m040/controls.h b/kernel/include/psre/m040/controls.h
+index 4f11f7e..bbaaf4c 100644
+--- a/kernel/include/psre/m040/controls.h
++++ b/kernel/include/psre/m040/controls.h
+@@ -18,6 +18,13 @@ bool psre_m040_add_item(psre_m040_control_id_t id, const char *text);
+ bool psre_m040_set_value(psre_m040_control_id_t id, int32_t value);
+ bool psre_m040_get_value(psre_m040_control_id_t id, int32_t *value);
+ bool psre_m040_set_range(psre_m040_control_id_t id, int32_t minimum, int32_t maximum);
++/* Move/resize a control (client-area coordinates, like psre_m040_create). Lets an app re-flow on resize. */
++bool psre_m040_set_geometry(psre_m040_control_id_t id, int32_t x, int32_t y, int32_t width, int32_t height);
++bool psre_m040_get_geometry(psre_m040_control_id_t id, int32_t *x, int32_t *y, int32_t *width, int32_t *height);
++/* Table only: per-column header captions (drawn aligned with the columns instead of the title string) and
++   the first two column widths in percent (third column gets the rest; default is three equal columns). */
++bool psre_m040_set_table_header(psre_m040_control_id_t id, uint8_t column, const char *text);
++bool psre_m040_set_table_columns(psre_m040_control_id_t id, uint8_t first_percent, uint8_t second_percent);
+ bool psre_m040_set_table_cell(psre_m040_control_id_t id, uint8_t row, uint8_t column, const char *text);
+ bool psre_m040_clear_table(psre_m040_control_id_t id);
+ bool psre_m040_get_table_selection(psre_m040_control_id_t id, uint8_t *row);
+diff --git a/kernel/src/m040/controls.c b/kernel/src/m040/controls.c
+index 580ff94..9625433 100644
+--- a/kernel/src/m040/controls.c
++++ b/kernel/src/m040/controls.c
+@@ -7,7 +7,7 @@
+ #include <psre/serial.h>
+ #include <stddef.h>
+ 
+-typedef struct { bool used,open,selection_changed; psre_m038_container_id_t container; psre_m040_type_t type; int32_t x,y,w,h,value,min,max,scroll; uint8_t count; char title[PSRE_M040_TEXT_CAPACITY]; char items[PSRE_M040_MAX_ITEMS][PSRE_M040_TEXT_CAPACITY]; char cells[PSRE_M040_MAX_ITEMS][3][PSRE_M040_TEXT_CAPACITY]; } control_t;
++typedef struct { bool used,open,selection_changed; psre_m038_container_id_t container; psre_m040_type_t type; int32_t x,y,w,h,value,min,max,scroll; uint8_t count; uint8_t col_pct[2]; char headers[3][PSRE_M040_TEXT_CAPACITY]; char title[PSRE_M040_TEXT_CAPACITY]; char items[PSRE_M040_MAX_ITEMS][PSRE_M040_TEXT_CAPACITY]; char cells[PSRE_M040_MAX_ITEMS][3][PSRE_M040_TEXT_CAPACITY]; } control_t;
+ static control_t controls[PSRE_M040_MAX_CONTROLS]; static psre_m040_status_t status;
+ static char modal_title[PSRE_M040_TEXT_CAPACITY],modal_message[PSRE_M040_TEXT_CAPACITY];
+ static void cp(char*d,const char*s){uint32_t i=0;while(s&&s[i]&&i+1<PSRE_M040_TEXT_CAPACITY){d[i]=s[i];++i;}d[i]=0;}
+@@ -21,16 +21,39 @@ bool psre_m040_add_item(psre_m040_control_id_t id,const char*s){control_t*c=get(
+ bool psre_m040_set_value(psre_m040_control_id_t id,int32_t v){control_t*c=get(id);if(!c)return false;if(c->type==PSRE_M040_PROGRESS||c->type==PSRE_M040_SLIDER||c->type==PSRE_M040_SCROLLBAR){if(v<c->min)v=c->min;if(v>c->max)v=c->max;}else if(c->type==PSRE_M040_COMBO||c->type==PSRE_M040_LIST||c->type==PSRE_M040_RADIO_GROUP){if(v<0||v>=c->count)return false;}c->value=v;++status.changes;return true;}
+ bool psre_m040_get_value(psre_m040_control_id_t id,int32_t*v){control_t*c=get(id);if(!c||!v)return false;*v=c->value;return true;}
+ bool psre_m040_set_range(psre_m040_control_id_t id,int32_t lo,int32_t hi){control_t*c=get(id);if(!c||lo>=hi||(c->type!=PSRE_M040_PROGRESS&&c->type!=PSRE_M040_SLIDER&&c->type!=PSRE_M040_SCROLLBAR))return false;c->min=lo;c->max=hi;if(c->value<lo)c->value=lo;if(c->value>hi)c->value=hi;return true;}
++bool psre_m040_set_geometry(psre_m040_control_id_t id,int32_t x,int32_t y,int32_t w,int32_t h){
++    control_t*c=get(id);psre_m038_container_info_t ci;psre_m034_window_info_t wi;
++    if(!c||x<0||y<0||w<24||h<16||!psre_m038_get_container(c->container,&ci)||!psre_m034_get_window(ci.window,&wi)||x+w>wi.width-4||y+h>wi.height-26){if(status.initialized)++status.errors;return false;}
++    c->x=x;c->y=y;c->w=w;c->h=h;return true;
++}
++bool psre_m040_get_geometry(psre_m040_control_id_t id,int32_t*x,int32_t*y,int32_t*w,int32_t*h){
++    control_t*c=get(id);if(!c||!x||!y||!w||!h)return false;*x=c->x;*y=c->y;*w=c->w;*h=c->h;return true;
++}
++bool psre_m040_set_table_header(psre_m040_control_id_t id,uint8_t column,const char*text){
++    control_t*c=get(id);if(!c||c->type!=PSRE_M040_TABLE||column>=3||!text)return false;cp(c->headers[column],text);return true;
++}
++bool psre_m040_set_table_columns(psre_m040_control_id_t id,uint8_t first_percent,uint8_t second_percent){
++    control_t*c=get(id);
++    if(!c||c->type!=PSRE_M040_TABLE||first_percent<10||second_percent<10||first_percent+second_percent>90)return false;
++    c->col_pct[0]=first_percent;c->col_pct[1]=second_percent;return true;
++}
++/* Column x offset and text width inside a table. Default: three equal columns. */
++static void col_geom(const control_t*c,uint8_t col,int32_t*off,int32_t*wd){
++    if(!c->col_pct[0]){int32_t third=c->w/3;*off=(int32_t)col*third;*wd=third-4;return;}
++    int32_t c0=c->w*c->col_pct[0]/100,c1=c->w*c->col_pct[1]/100;
++    int32_t o[3]={0,c0,c0+c1},wcol[3]={c0,c1,c->w-c0-c1};
++    *off=o[col];*wd=wcol[col]-4;
++}
+ bool psre_m040_set_table_cell(psre_m040_control_id_t id,uint8_t row,uint8_t col,const char*s){control_t*c=get(id);if(!c||c->type!=PSRE_M040_TABLE||row>=PSRE_M040_MAX_ITEMS||col>=3||!s)return false;cp(c->cells[row][col],s);if(c->count<=row)c->count=row+1;return true;}
+ bool psre_m040_clear_table(psre_m040_control_id_t id){control_t*c=get(id);if(!c||c->type!=PSRE_M040_TABLE)return false;c->count=0;c->value=-1;c->selection_changed=false;for(uint8_t r=0;r<PSRE_M040_MAX_ITEMS;++r)for(uint8_t col=0;col<3;++col)c->cells[r][col][0]=0;return true;}
+ bool psre_m040_get_table_selection(psre_m040_control_id_t id,uint8_t*row){control_t*c=get(id);if(!c||!row||c->type!=PSRE_M040_TABLE||!c->selection_changed||c->value<0||c->value>=c->count)return false;c->selection_changed=false;*row=(uint8_t)c->value;return true;}
+ bool psre_m040_set_modal(bool v,const char*t,const char*m){if(!status.initialized)return false;status.modal_visible=v;if(t)cp(modal_title,t);if(m)cp(modal_message,m);return true;}
+ static bool text(const char*s,int32_t x,int32_t y,uint32_t w,psre_m032_color_t fg){psre_m033_text_style_t st={.x=x,.y=y,.width=w,.height=12,.font=PSRE_M033_FONT_8X8,.foreground=fg,.background={0,0,0},.opaque_background=false};return psre_m033_draw_string(s,&st);}
+ static bool draw(control_t*c){int32_t ox,oy;if(!origin(c,&ox,&oy))return false;int32_t x=ox+c->x,y=oy+c->y;psre_m032_color_t fg=rgb(35,45,58),edge=rgb(90,115,140),fill=rgb(245,248,251),accent=rgb(40,125,180);bool ok=true;
+- ok=psre_m062_inset(x,y,c->w,c->h,rgb(236,240,245))&&ok;ok=psre_m032_draw_rect(x,y,c->w,c->h,edge)&&ok;ok=text(c->title,x+4,y+3,(uint32_t)(c->w-8),fg)&&ok;
++ ok=psre_m062_inset(x,y,c->w,c->h,rgb(236,240,245))&&ok;ok=psre_m032_draw_rect(x,y,c->w,c->h,edge)&&ok;if(!(c->type==PSRE_M040_TABLE&&c->headers[0][0]))ok=text(c->title,x+4,y+3,(uint32_t)(c->w-8),fg)&&ok;
+  if(c->type==PSRE_M040_COMBO){ok=psre_m062_textfield(x+3,y+18,c->w-6,c->h-21,fill,c->open)&&ok;const char*s=c->value>=0&&c->value<c->count?c->items[c->value]:"Select...";ok=text(s,x+7,y+23,(uint32_t)(c->w-28),fg)&&ok;ok=text(c->open?"^":"v",x+c->w-18,y+23,12,accent)&&ok;if(c->open)for(uint8_t i=0;i<c->count&&i<4;++i){int32_t yy=y+c->h+(int32_t)i*18;ok=psre_m062_textfield(x+3,yy,c->w-6,18,fill,false)&&ok;ok=text(c->items[i],x+7,yy+4,(uint32_t)(c->w-12),fg)&&ok;}}
+  else if(c->type==PSRE_M040_LIST||c->type==PSRE_M040_RADIO_GROUP){for(uint8_t i=0;i<c->count;++i){int32_t yy=y+18+(int32_t)i*18;if(yy+16>y+c->h)break;if(c->value==i){ok=psre_m062_round_gradient(x+2,yy,c->w-4,17,4,PSRE_M062_CORNER_ALL,rgb(206,230,250),rgb(146,196,238))&&ok;ok=psre_m062_round_blend(x+3,yy+1,c->w-6,8,3,PSRE_M062_CORNER_TOP,rgb(255,255,255),70)&&ok;}ok=text(c->type==PSRE_M040_RADIO_GROUP?(c->value==i?"(o)":"( )"):"",x+5,yy+3,26,accent)&&ok;ok=text(c->items[i],x+30,yy+3,(uint32_t)(c->w-34),fg)&&ok;}}
+- else if(c->type==PSRE_M040_TABLE){for(uint8_t r=0;r<c->count;++r){int32_t yy=y+18+(int32_t)r*18;if(yy+17>y+c->h)break;for(uint8_t col=0;col<3;++col)ok=text(c->cells[r][col],x+4+(int32_t)col*(c->w/3),yy+3,(uint32_t)(c->w/3-4),fg)&&ok;ok=psre_m062_blend(x+2,yy+17,c->w-4,1,rgb(0,0,0),22)&&ok;}}
++ else if(c->type==PSRE_M040_TABLE){if(c->headers[0][0]){for(uint8_t col=0;col<3;++col){int32_t off,wd;col_geom(c,col,&off,&wd);ok=text(c->headers[col],x+4+off,y+3,(uint32_t)wd,accent)&&ok;}ok=psre_m062_blend(x+2,y+17,c->w-4,1,rgb(0,0,0),45)&&ok;}for(uint8_t r=0;r<c->count;++r){int32_t yy=y+18+(int32_t)r*18;if(yy+17>y+c->h)break;for(uint8_t col=0;col<3;++col){int32_t off,wd;col_geom(c,col,&off,&wd);ok=text(c->cells[r][col],x+4+off,yy+3,(uint32_t)wd,fg)&&ok;}ok=psre_m062_blend(x+2,yy+17,c->w-4,1,rgb(0,0,0),22)&&ok;}}
+  else if(c->type==PSRE_M040_PROGRESS){ok=psre_m062_progress(x+6,y+20,c->w-12,12,c->value,c->min,c->max,accent)&&ok;}
+  else {int32_t track=c->w-20;ok=psre_m062_inset(x+10,y+c->h/2-3,track,6,rgb(214,220,228))&&ok;int32_t span=c->max-c->min;int32_t pos=span?track*(c->value-c->min)/span:0;if(pos>0)ok=psre_m062_round_gradient(x+11,y+c->h/2-2,pos,4,2,PSRE_M062_CORNER_ALL,psre_m062_lighten(accent,60),accent)&&ok;ok=psre_m062_orb(x+10+pos,y+c->h/2,7,accent)&&ok;if(c->type==PSRE_M040_SCROLLBAR)ok=text("Scroll",x+4,y+3,(uint32_t)(c->w-8),fg)&&ok;}
+  return ok;}
+-- 
+2.43.0
+
