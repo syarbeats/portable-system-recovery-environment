@@ -20,7 +20,7 @@ make test-m058
 
 ## Creating a Virtual Disk
 
-PSRE supports IDE ATA PIO disks containing a FAT32 volume. Use a raw disk image because the Makefile attaches the disk with format=raw,if=ide. The volume can be placed directly at LBA 0 (superfloppy) or within an MBR FAT32 partition.
+PSRE supports SATA disks (AHCI controllers, as found on modern PCs) and legacy IDE ATA PIO disks containing a FAT32 volume. Disk access is read-only. Use a raw disk image: the Makefile attaches it with format=raw,if=ide (IDE), or on an AHCI controller with QEMU_SATA_DISK (SATA). The volume can be placed directly at LBA 0 (superfloppy) or within an MBR FAT32 partition; on SATA, disks and partitions beyond 128 GiB are supported.
 
 The following example creates a FAT32 virtual disk directly at LBA 0 on Linux:
 
@@ -64,6 +64,12 @@ make run QEMU_DISK=./build/psre-disk.img
 The Makefile passes the following disk option to QEMU:
 
 -drive file=./build/psre-disk.img,format=raw,if=ide
+
+To attach the same image as a SATA disk on an AHCI controller instead:
+
+make run QEMU_SATA_DISK=./build/psre-disk.img
+
+(On `-M q35`, `if=ide` disks are also attached to the built-in ICH9 AHCI controller.) The `sata-info` console command lists AHCI controllers and SATA disks; SATA disks appear as storage devices 4-7 in `info`.
 
 Additional QEMU options can be provided through QEMU_EXTRA, for example:
 

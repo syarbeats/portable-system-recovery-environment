@@ -1,4 +1,4 @@
-# PSRE Integrated Build 4.9.28: M001-M058 (version defined in kernel/include/psre/version.h)
+# PSRE Integrated Build 4.9.29: M001-M058 (version defined in kernel/include/psre/version.h)
 # Required: x86_64-elf GCC/G++, GNU binutils, NASM.
 
 CROSS ?= x86_64-elf-
@@ -14,7 +14,7 @@ LIMINE_DIR ?= third_party/limine
 
 COMMON_FLAGS := -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector \
                 -fno-pic -fno-pie -m64 -mcmodel=kernel -mno-red-zone \
-                -mno-mmx -mno-sse -mno-sse2 -I kernel/include -I .
+                -mno-mmx -mno-sse -mno-sse2 -I kernel/include -I . -MMD -MP
 CFLAGS := -std=gnu11 $(COMMON_FLAGS) -DPSRE_M049_ENABLE_AUTOSTART=$(M049_AUTOSTART) -DPSRE_M050_ENABLE=$(M050_ENABLE)
 CXXFLAGS := -std=gnu++20 $(COMMON_FLAGS) -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-use-cxa-atexit
@@ -26,7 +26,7 @@ C_SOURCES := kernel/src/main.c kernel/src/serial.c kernel/src/limine_requests.c 
  kernel/src/memory_diag.c kernel/src/m003/cpu.c kernel/src/m003/idt.c \
  kernel/src/m003/init.c kernel/src/m003/panic.c kernel/src/m003/pic.c \
  kernel/src/m003/pit.c kernel/src/m004/pci.c kernel/src/m004/acpi.c \
- kernel/src/m004/init.c kernel/src/m010/usb.c kernel/src/m011/xhci.c kernel/src/m012/xhci_caps.c kernel/src/m013/m013.c kernel/src/m014/xhci_live.c kernel/src/m015/xhci_init.c kernel/src/m016/usb_ports.c kernel/src/m017/usb_enum.c kernel/src/m018/usb_enumerate.c kernel/src/m019/usb_config.c kernel/src/m020/usb_device.c kernel/src/m021/hid.c kernel/src/m022/interrupt.c kernel/src/m023/keyboard.c kernel/src/m024/mouse.c kernel/src/m025/input.c kernel/src/m027/keyboard.c kernel/src/m028/mouse.c kernel/src/m029/layout.c kernel/src/m030/input.c kernel/src/m031/framebuffer.c kernel/src/m032/graphics.c kernel/src/m033/font.c kernel/src/m034/window.c kernel/src/m035/shell.c kernel/src/m036/app.c kernel/src/m037/widget.c kernel/src/m038/container.c kernel/src/m039/layout.c kernel/src/m040/controls.c kernel/src/m041/recovery_manager.c kernel/src/m042/file_explorer.c kernel/src/m043/process.c kernel/src/m044/msc.c kernel/src/m045/bulk.c kernel/src/m046/bot.c kernel/src/m047/block.c kernel/src/m048/boot.c kernel/src/m049/usb_gui.c kernel/src/m050/event_loop.c kernel/src/m050/device_manager.c kernel/src/m051/device_lifecycle.c kernel/src/m052/usb_hub.c kernel/src/m053/hub_driver.c kernel/src/m054/xhci_slots.c kernel/src/m054/boot_ui.c kernel/src/m055/input_service.c kernel/src/m056/diagnostics.c kernel/src/m057/diagnostics.c kernel/src/m058/diagnostics.c kernel/src/m061/terminal.c kernel/src/m062/ui3d.c kernel/src/m067/diag.c kernel/src/m068/ps2.c kernel/src/m068/ports.c kernel/src/m005/storage.c kernel/src/m005/fat32.c \
+ kernel/src/m004/init.c kernel/src/m010/usb.c kernel/src/m011/xhci.c kernel/src/m012/xhci_caps.c kernel/src/m013/m013.c kernel/src/m014/xhci_live.c kernel/src/m015/xhci_init.c kernel/src/m016/usb_ports.c kernel/src/m017/usb_enum.c kernel/src/m018/usb_enumerate.c kernel/src/m019/usb_config.c kernel/src/m020/usb_device.c kernel/src/m021/hid.c kernel/src/m022/interrupt.c kernel/src/m023/keyboard.c kernel/src/m024/mouse.c kernel/src/m025/input.c kernel/src/m027/keyboard.c kernel/src/m028/mouse.c kernel/src/m029/layout.c kernel/src/m030/input.c kernel/src/m031/framebuffer.c kernel/src/m032/graphics.c kernel/src/m033/font.c kernel/src/m034/window.c kernel/src/m035/shell.c kernel/src/m036/app.c kernel/src/m037/widget.c kernel/src/m038/container.c kernel/src/m039/layout.c kernel/src/m040/controls.c kernel/src/m041/recovery_manager.c kernel/src/m042/file_explorer.c kernel/src/m043/process.c kernel/src/m044/msc.c kernel/src/m045/bulk.c kernel/src/m046/bot.c kernel/src/m047/block.c kernel/src/m048/boot.c kernel/src/m049/usb_gui.c kernel/src/m050/event_loop.c kernel/src/m050/device_manager.c kernel/src/m051/device_lifecycle.c kernel/src/m052/usb_hub.c kernel/src/m053/hub_driver.c kernel/src/m054/xhci_slots.c kernel/src/m054/boot_ui.c kernel/src/m055/input_service.c kernel/src/m056/diagnostics.c kernel/src/m057/diagnostics.c kernel/src/m058/diagnostics.c kernel/src/m061/terminal.c kernel/src/m062/ui3d.c kernel/src/m067/diag.c kernel/src/m068/ps2.c kernel/src/m068/ports.c kernel/src/m070/ahci.c kernel/src/m005/storage.c kernel/src/m005/fat32.c \
  kernel/src/m005/init.c kernel/src/m006/fat32_fs.c kernel/src/m006/cli.c \
  arch/x86_64/m003/gdt.c
 CPP_SOURCES := kernel/src/subsystem.cpp
@@ -97,9 +97,16 @@ QEMU_DISK_ARG :=
 ifneq ($(strip $(QEMU_DISK)),)
 QEMU_DISK_ARG := -drive file=$(QEMU_DISK),format=raw,if=ide
 endif
+# SATA disk on an AHCI controller (use with QEMU_MACHINE=q35, or any machine via an explicit ahci device):
+#   make run QEMU_SATA_DISK=./build/psre-disk.img
+QEMU_SATA_DISK ?=
+QEMU_SATA_ARG :=
+ifneq ($(strip $(QEMU_SATA_DISK)),)
+QEMU_SATA_ARG := -device ahci,id=psre_ahci -drive file=$(QEMU_SATA_DISK),format=raw,if=none,id=psre_sata0 -device ide-hd,drive=psre_sata0,bus=psre_ahci.0
+endif
 run: iso
 	@command -v $(QEMU) >/dev/null || (echo "Missing QEMU executable: $(QEMU)"; exit 1)
-	$(QEMU) -m $(QEMU_MEMORY) -cdrom $(BUILD)/psre.iso -boot d -serial stdio -no-reboot -no-shutdown $(QEMU_USB) $(QEMU_DISK_ARG) $(QEMU_EXTRA)
+	$(QEMU) -m $(QEMU_MEMORY) -cdrom $(BUILD)/psre.iso -boot d -serial stdio -no-reboot -no-shutdown $(QEMU_USB) $(QEMU_DISK_ARG) $(QEMU_SATA_ARG) $(QEMU_EXTRA)
 test-m032:
 	./tests/m032/run_host_tests.sh
 test-m033:
@@ -218,3 +225,6 @@ test-m069:
 
 test-m060:
 	./tests/m060/run_host_tests.sh
+
+# Header dependencies (-MMD -MP): editing a header rebuilds every object that includes it.
+-include $(C_OBJECTS:.o=.d) $(CPP_OBJECTS:.o=.d)

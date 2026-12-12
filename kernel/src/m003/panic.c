@@ -14,17 +14,17 @@ static void write_hex(uint64_t value) {
     serial_write(buffer);
 }
 
-__attribute__((noreturn))
-void psre_kernel_panic(const char *reason) {
+__attribute__((noreturn)) void psre_kernel_panic(const char *reason) {
     __asm__ volatile("cli");
     serial_write("\n*** PSRE KERNEL PANIC ***\n");
     serial_write(reason ? reason : "unknown");
     serial_write("\nSystem halted.\n");
-    for (;;) __asm__ volatile("hlt");
+    for (;;) {
+        __asm__ volatile("hlt");
+    }
 }
 
-__attribute__((noreturn))
-void psre_exception_panic(psre_interrupt_frame_t *frame) {
+__attribute__((noreturn)) void psre_exception_panic(psre_interrupt_frame_t *frame) {
     __asm__ volatile("cli");
     serial_write("\n*** PSRE CPU EXCEPTION ***\nvector=");
     write_hex(frame ? frame->vector : 0xFFFFFFFFu);
@@ -33,5 +33,7 @@ void psre_exception_panic(psre_interrupt_frame_t *frame) {
     serial_write(" rip=");
     write_hex(frame ? frame->rip : 0);
     serial_write("\nSystem halted.\n");
-    for (;;) __asm__ volatile("hlt");
+    for (;;) {
+        __asm__ volatile("hlt");
+    }
 }

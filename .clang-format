@@ -1,0 +1,35 @@
+# PSRE code style. Reformat a file with:   clang-format -i path/to/file.c
+# Readability rules: one statement per line, braces on every if/for/while body,
+# no single-line functions, 4-space indentation, lines up to 110 columns.
+BasedOnStyle: LLVM
+Language: Cpp
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 110
+UseTab: Never
+LineEnding: LF
+
+BreakBeforeBraces: Attach
+InsertBraces: true
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+AllowShortLambdasOnASingleLine: None
+
+IndentCaseLabels: true
+SpaceBeforeParens: ControlStatements
+PointerAlignment: Right
+AlignConsecutiveMacros: Consecutive
+AlignTrailingComments: true
+AlignEscapedNewlines: Left
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 1
+SeparateDefinitionBlocks: Always
+
+# Include order can matter in a freestanding kernel: never reorder.
+SortIncludes: Never
+IncludeBlocks: Preserve
+ReflowComments: true

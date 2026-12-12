@@ -40,7 +40,9 @@ static inline void lidt(const idtr_t *idtr) {
 }
 
 void psre_irq_register(uint8_t irq, psre_irq_handler_t handler) {
-    if (irq < 16) g_irq_handlers[irq] = handler;
+    if (irq < 16) {
+        g_irq_handlers[irq] = handler;
+    }
 }
 
 void psre_idt_initialize(void) {
@@ -53,15 +55,14 @@ void psre_idt_initialize(void) {
         idt_set_gate((uint8_t)i, psre_isr_stub_table[i], 0x8E);
     }
 
-    idtr_t idtr = {
-        .limit = (uint16_t)(sizeof(g_idt) - 1),
-        .base = (uint64_t)&g_idt[0]
-    };
+    idtr_t idtr = {.limit = (uint16_t)(sizeof(g_idt) - 1), .base = (uint64_t)&g_idt[0]};
     lidt(&idtr);
 }
 
 void psre_interrupt_dispatch(psre_interrupt_frame_t *frame) {
-    if (!frame) psre_kernel_panic("null interrupt frame");
+    if (!frame) {
+        psre_kernel_panic("null interrupt frame");
+    }
 
     uint64_t vector = frame->vector;
 
@@ -71,7 +72,9 @@ void psre_interrupt_dispatch(psre_interrupt_frame_t *frame) {
 
     if (vector >= 32 && vector <= 47) {
         uint8_t irq = (uint8_t)(vector - 32);
-        if (g_irq_handlers[irq]) g_irq_handlers[irq](frame);
+        if (g_irq_handlers[irq]) {
+            g_irq_handlers[irq](frame);
+        }
         psre_pic_send_eoi(irq);
         return;
     }

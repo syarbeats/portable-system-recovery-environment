@@ -12,8 +12,8 @@ typedef struct {
     uint32_t key_events, mouse_packets, resyncs, init_errors;
 } psre_m068_status_t;
 
-bool psre_m068_initialize(void);       /* true if a PS/2 keyboard or mouse answered */
-bool psre_m068_poll(void);             /* registered as the M025 poll hook; true if input arrived */
+bool psre_m068_initialize(void); /* true if a PS/2 keyboard or mouse answered */
+bool psre_m068_poll(void);       /* registered as the M025 poll hook; true if input arrived */
 const psre_m068_status_t *psre_m068_get_status(void);
 /* usage for a set-1 scan code (0 = unknown); ext = preceded by 0xE0. Exposed for tests. */
 uint8_t psre_m068_scancode_to_usage(uint8_t code, bool ext);

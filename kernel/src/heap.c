@@ -1,9 +1,9 @@
 #include <psre/heap.h>
 #include <stdint.h>
 
-#define HEAP_BYTES (256U * 1024U)
-#define HEAP_MAGIC 0x50535245U
-#define ALIGN_UP(v, a) (((v) + ((a)-1)) & ~((a)-1))
+#define HEAP_BYTES     (256U * 1024U)
+#define HEAP_MAGIC     0x50535245U
+#define ALIGN_UP(v, a) (((v) + ((a) - 1)) & ~((a) - 1))
 
 struct __attribute__((aligned(16))) heap_block {
     size_t size;
@@ -27,11 +27,17 @@ bool heap_initialize(void) {
 }
 
 void *kmalloc(size_t size) {
-    if (!head || size == 0) return 0;
+    if (!head || size == 0) {
+        return 0;
+    }
     size = ALIGN_UP(size, 16);
     for (struct heap_block *b = head; b; b = b->next) {
-        if (b->magic != HEAP_MAGIC) return 0;
-        if (!b->free || b->size < size) continue;
+        if (b->magic != HEAP_MAGIC) {
+            return 0;
+        }
+        if (!b->free || b->size < size) {
+            continue;
+        }
         if (b->size >= size + sizeof(struct heap_block) + 16) {
             struct heap_block *split = (struct heap_block *)((uint8_t *)(b + 1) + size);
             split->size = b->size - size - sizeof(*split);
@@ -51,9 +57,13 @@ void *kmalloc(size_t size) {
 
 void kfree(void *ptr) {
     if (!ptr || (uint8_t *)ptr < heap_area + sizeof(struct heap_block) ||
-        (uint8_t *)ptr >= heap_area + HEAP_BYTES) return;
+        (uint8_t *)ptr >= heap_area + HEAP_BYTES) {
+        return;
+    }
     struct heap_block *b = ((struct heap_block *)ptr) - 1;
-    if (b->magic != HEAP_MAGIC || b->free) return;
+    if (b->magic != HEAP_MAGIC || b->free) {
+        return;
+    }
     b->free = 1;
     free_bytes += b->size;
     for (struct heap_block *cur = head; cur && cur->next;) {
@@ -61,9 +71,16 @@ void kfree(void *ptr) {
             cur->size += sizeof(struct heap_block) + cur->next->size;
             cur->next = cur->next->next;
             free_bytes += sizeof(struct heap_block);
-        } else cur = cur->next;
+        } else {
+            cur = cur->next;
+        }
     }
 }
 
-size_t heap_get_capacity(void) { return HEAP_BYTES; }
-size_t heap_get_free_bytes(void) { return free_bytes; }
+size_t heap_get_capacity(void) {
+    return HEAP_BYTES;
+}
+
+size_t heap_get_free_bytes(void) {
+    return free_bytes;
+}

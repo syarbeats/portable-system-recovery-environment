@@ -5,9 +5,14 @@
 #include <psre/m044/msc.h>
 
 typedef enum {
-    PSRE_M046_IDLE=0, PSRE_M046_CBW, PSRE_M046_DATA_IN,
-    PSRE_M046_DATA_OUT, PSRE_M046_CSW, PSRE_M046_COMPLETE,
-    PSRE_M046_FAILED, PSRE_M046_NEEDS_RESET
+    PSRE_M046_IDLE = 0,
+    PSRE_M046_CBW,
+    PSRE_M046_DATA_IN,
+    PSRE_M046_DATA_OUT,
+    PSRE_M046_CSW,
+    PSRE_M046_COMPLETE,
+    PSRE_M046_FAILED,
+    PSRE_M046_NEEDS_RESET
 } psre_m046_state_t;
 
 typedef struct {
@@ -22,15 +27,11 @@ typedef struct {
 /* Initializes BOT using the active M044 interface and M045 Bulk endpoints. */
 bool psre_m046_initialize(void);
 /* Executes one BOT transaction. Data buffer may be NULL only for zero-length commands. */
-psre_m044_result_t psre_m046_execute(const psre_m044_cbw_t *cbw,
-                                     void *data, uint32_t data_capacity,
-                                     uint32_t timeout_ticks,
-                                     uint32_t *actual_length);
+psre_m044_result_t psre_m046_execute(const psre_m044_cbw_t *cbw, void *data, uint32_t data_capacity,
+                                     uint32_t timeout_ticks, uint32_t *actual_length);
 /* Convenience SCSI command executor. */
-psre_m044_result_t psre_m046_scsi(psre_m044_scsi_op_t op, uint8_t lun,
-                                  uint32_t lba, uint16_t blocks,
-                                  void *data, uint32_t data_capacity,
-                                  uint32_t timeout_ticks,
+psre_m044_result_t psre_m046_scsi(psre_m044_scsi_op_t op, uint8_t lun, uint32_t lba, uint16_t blocks,
+                                  void *data, uint32_t data_capacity, uint32_t timeout_ticks,
                                   uint32_t *actual_length);
 /* BOT reset recovery is explicitly reported unsupported until EP0 class-control
    transfers are available; this function never pretends that a reset occurred. */

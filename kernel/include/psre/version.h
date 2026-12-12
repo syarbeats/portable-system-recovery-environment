@@ -2,10 +2,10 @@
 #define PSRE_VERSION_H
 /* Single source of truth for the build version. Bump on every change and add a
    matching CHANGELOG_<version>.md. */
-#define PSRE_VERSION_MAJOR 4
-#define PSRE_VERSION_MINOR 9
-#define PSRE_VERSION_PATCH 28
-#define PSRE_VERSION_STRING "4.9.28"
-#define PSRE_VERSION_TAG "real-hardware USB fix"
-#define PSRE_BUILD_RANGE "M001-M058"
+#define PSRE_VERSION_MAJOR  4
+#define PSRE_VERSION_MINOR  9
+#define PSRE_VERSION_PATCH  29
+#define PSRE_VERSION_STRING "4.9.29"
+#define PSRE_VERSION_TAG    "SATA/AHCI disk support"
+#define PSRE_BUILD_RANGE    "M001-M058"
 #endif

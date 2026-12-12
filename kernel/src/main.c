@@ -40,10 +40,10 @@ static void psre_wait_for_pit_test(void) {
     serial_write("[PASS] PIT delivered at least 100 timer interrupts\n");
 }
 
-__attribute__((noreturn))
-void psre_kernel_main(void) {
+__attribute__((noreturn)) void psre_kernel_main(void) {
     serial_initialize();
-    serial_write("\nPSRE Integrated Build " PSRE_VERSION_STRING " (" PSRE_BUILD_RANGE ") - " PSRE_VERSION_TAG "\n");
+    serial_write("\nPSRE Integrated Build " PSRE_VERSION_STRING " (" PSRE_BUILD_RANGE ") - " PSRE_VERSION_TAG
+                 "\n");
     serial_write("Architecture: x86_64 | Boot: Limine/UEFI\n");
     psre_m054_boot_ui_step("Limine kernel entry", "OK");
 
@@ -95,8 +95,7 @@ void psre_kernel_main(void) {
     }
 
     uint64_t test_page = pmm_alloc_page();
-    if (!test_page || !pmm_free_page(test_page) ||
-        pmm_free_page(test_page) || pmm_free_page(test_page + 1)) {
+    if (!test_page || !pmm_free_page(test_page) || pmm_free_page(test_page) || pmm_free_page(test_page + 1)) {
         serial_write("FATAL: PMM allocation/free validation failed.\n");
         arch_halt();
     }
@@ -177,13 +176,13 @@ void psre_kernel_main(void) {
        Repaint the desktop after all boot messages, then keep M050 alive. */
     if (desktop_ready) {
         serial_write("[BOOT] Handing framebuffer to PSRE Desktop.\n");
-        (void)psre_m031_enable_backbuffer();   /* flicker-free: draw off-screen, present once per loop */
+        (void)psre_m031_enable_backbuffer(); /* flicker-free: draw off-screen, present once per loop */
         (void)psre_m035_render();
         (void)psre_m031_present();
         serial_write("[BOOT] PSRE DESKTOP READY; entering desktop event loop.\n");
         for (;;) {
             psre_m050_run_once();
-            (void)psre_m031_present();            /* one copy per loop, only if something was drawn */
+            (void)psre_m031_present(); /* one copy per loop, only if something was drawn */
             __asm__ volatile("hlt" ::: "memory");
         }
     }
@@ -191,5 +190,7 @@ void psre_kernel_main(void) {
     /* M006 remains the recovery path only when graphical startup failed. */
     psre_m054_boot_ui_step("Recovery console ready (COM1)", "OK");
     psre_m006_initialize();
-    for (;;) __asm__ volatile("hlt" ::: "memory");
+    for (;;) {
+        __asm__ volatile("hlt" ::: "memory");
+    }
 }

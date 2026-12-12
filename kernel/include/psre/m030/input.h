@@ -4,9 +4,9 @@
 #include <stdint.h>
 #include <psre/m025/input.h>
 
-#define PSRE_M030_EVENT_CAPACITY 128u
+#define PSRE_M030_EVENT_CAPACITY  128u
 #define PSRE_M030_MAX_SUBSCRIBERS 8u
-#define PSRE_M030_ANY_EVENT 0u
+#define PSRE_M030_ANY_EVENT       0u
 
 typedef uint8_t psre_m030_subscription_t;
 typedef void (*psre_m030_event_callback_t)(const psre_input_event_t *event, void *context);
@@ -34,8 +34,8 @@ bool psre_m030_next_event(psre_input_event_t *event);
 /* Subscribe to one event type, or PSRE_M030_ANY_EVENT for all event types. */
 /* After a headless start: a USB input source appeared later (hot-plug); start polling it. */
 bool psre_m030_attach_source(void);
-bool psre_m030_subscribe(uint8_t event_type, psre_m030_event_callback_t callback,
-                         void *context, psre_m030_subscription_t *subscription);
+bool psre_m030_subscribe(uint8_t event_type, psre_m030_event_callback_t callback, void *context,
+                         psre_m030_subscription_t *subscription);
 bool psre_m030_unsubscribe(psre_m030_subscription_t subscription);
 /* Read a stable snapshot of current input state. */
 const psre_m030_status_t *psre_m030_get_status(void);
