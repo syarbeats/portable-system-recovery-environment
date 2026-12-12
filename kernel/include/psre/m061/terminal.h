@@ -7,16 +7,16 @@
 
 /* M061 GUI Terminal: a windowed command prompt that runs every command of the PSRE
    recovery shell (psre_m006_execute) and shows its output in the window. */
-#define PSRE_M061_MAX_COLS 120u
+#define PSRE_M061_MAX_COLS  120u
 #define PSRE_M061_MAX_LINES 256u
 #define PSRE_M061_INPUT_MAX 160u
-#define PSRE_M061_HISTORY 16u
+#define PSRE_M061_HISTORY   16u
 
 /* Scroll bar geometry (framebuffer coordinates) - used for drawing, hit-testing and tests. */
 typedef struct {
-    int32_t x, y, w, h;              /* whole bar column */
-    int32_t up_y, down_y;            /* top of the arrow buttons (w x w) */
-    int32_t track_y, track_h;        /* area between the arrows */
+    int32_t x, y, w, h;       /* whole bar column */
+    int32_t up_y, down_y;     /* top of the arrow buttons (w x w) */
+    int32_t track_y, track_h; /* area between the arrows */
     int32_t thumb_y, thumb_h;
     uint32_t total, rows, scroll, max_scroll;
 } psre_m061_scrollbar_t;

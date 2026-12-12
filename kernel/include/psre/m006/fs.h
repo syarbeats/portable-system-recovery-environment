@@ -19,19 +19,22 @@ bool psre_m007_change_dir(const char *path);
 const char *psre_m007_get_cwd(void);
 bool psre_m007_list_dir(const char *path);
 #define PSRE_M007_MAX_DIRECTORY_ENTRIES 64u
+
 typedef struct {
     char name[14];
     uint32_t size;
     uint32_t first_cluster;
     uint8_t attributes;
 } psre_m007_dir_entry_t;
+
 typedef struct {
     char path[PSRE_FS_MAX_PATH];
     uint32_t size;
     uint32_t crc32;
 } psre_m009_queue_entry_t;
-bool psre_m007_read_dir(const char *path, psre_m007_dir_entry_t *entries,
-                        uint32_t capacity, uint32_t *count, uint32_t *total);
+
+bool psre_m007_read_dir(const char *path, psre_m007_dir_entry_t *entries, uint32_t capacity, uint32_t *count,
+                        uint32_t *total);
 bool psre_m009_queue_get_info(uint32_t *count, uint32_t *used_bytes);
 bool psre_m009_queue_get_entry(uint32_t index, psre_m009_queue_entry_t *out);
 
@@ -51,7 +54,8 @@ void psre_m009_queue_manifest(void);
 bool psre_m009_queue_export(void);
 /* M043 bounded, cooperative serial export. */
 bool psre_m009_export_begin(void);
-bool psre_m009_export_step(uint32_t byte_budget, uint32_t *done, uint32_t *total, uint32_t *files_done, bool *complete);
+bool psre_m009_export_step(uint32_t byte_budget, uint32_t *done, uint32_t *total, uint32_t *files_done,
+                           bool *complete);
 void psre_m009_export_cancel(void);
 void psre_m009_queue_clear(void);
 void psre_m006_initialize(void);

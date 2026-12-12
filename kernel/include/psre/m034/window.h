@@ -3,12 +3,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <psre/m030/input.h>
-#define PSRE_M034_MAX_WINDOWS 8u
+#define PSRE_M034_MAX_WINDOWS    8u
 #define PSRE_M034_TITLE_CAPACITY 48u
-#define PSRE_M034_TEXT_CAPACITY 256u
+#define PSRE_M034_TEXT_CAPACITY  256u
 typedef uint8_t psre_m034_window_id_t;
 typedef bool (*psre_m034_desktop_painter_t)(void);
 #define PSRE_M034_INVALID_WINDOW 0xFFu
+
 typedef struct {
     bool initialized;
     uint8_t window_count;
@@ -17,6 +18,7 @@ typedef struct {
     int32_t cursor_x, cursor_y;
     bool dragging;
 } psre_m034_status_t;
+
 typedef struct {
     psre_m034_window_id_t id;
     int32_t x, y, width, height;
@@ -24,9 +26,10 @@ typedef struct {
     char title[PSRE_M034_TITLE_CAPACITY];
     char text[PSRE_M034_TEXT_CAPACITY];
 } psre_m034_window_info_t;
+
 bool psre_m034_initialize(void);
-psre_m034_window_id_t psre_m034_create_window(const char *title, int32_t x, int32_t y,
-                                               int32_t width, int32_t height);
+psre_m034_window_id_t psre_m034_create_window(const char *title, int32_t x, int32_t y, int32_t width,
+                                              int32_t height);
 bool psre_m034_destroy_window(psre_m034_window_id_t id);
 bool psre_m034_set_title(psre_m034_window_id_t id, const char *title);
 bool psre_m034_set_position(psre_m034_window_id_t id, int32_t x, int32_t y);

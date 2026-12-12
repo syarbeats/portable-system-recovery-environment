@@ -1,4 +1,23 @@
 
+## Build 4.9.29 — SATA (AHCI) disk support
+Before: only legacy IDE (ATA PIO, ports 0x1F0/0x170) was implemented. On modern PCs, and on QEMU `-M q35`, SATA disks
+sit behind an AHCI controller, so PSRE saw the "SATA controller" in the PCI list but reported 0 disks.
+- New M070 (`kernel/src/m070/ahci.c`): polled, read-only AHCI driver. Finds class 01h/06h/prog-if 01h controllers,
+  maps ABAR (BAR5) uncached, takes BIOS/OS ownership hand-off, sets GHC.AE, spins up ports (staggered spin-up), and
+  IDENTIFYs every linked port with an ATA signature. ATAPI (CD/DVD) and port multipliers are skipped. Reads use
+  READ DMA EXT (48-bit LBA, so disks and partitions beyond 128 GiB work) through a per-port bounce buffer below 4 GiB.
+  No write command is ever sent to a disk. Disks with non-512-byte logical sectors (4Kn) are reported and skipped.
+- M005: SATA disks are registered in storage slots 4..7 behind the same `psre_ata_read_sector()` API
+  (`PSRE_STORAGE_MAX_DEVICES` 4 -> 8, new `transport`/`backend_index` fields), so boot probing, `mount`, `ls`, `cat`
+  and the GUI use them unchanged. The IDE path is unchanged (still 28-bit LBA).
+- M006: new `sata-info` console command (AHCI controllers, ports, disks, read counters).
+- Makefile: `QEMU_SATA_DISK=` attaches a disk on an AHCI controller for `make run`; compiler now emits header
+  dependencies (`-MMD -MP`), so editing a header rebuilds every object that includes it (stale objects previously
+  kept the old `psre_ata_device_t` layout).
+- Verified in QEMU: q35 ICH9 AHCI and i440fx + `-device ahci`; FAT32 at LBA 0, two SATA disks, CD-ROM on the same
+  controller, no disk, IDE regression on `-M pc`, and a 200 GiB disk with the FAT32 partition at LBA 314572800
+  (`mount`/`ls`/`cat` all read correctly). All 40 host test suites still pass.
+
 ## Unreleased — File Explorer UI: tidy text and responsive to the screen size
 Symptoms (QEMU, 1024x768): the window body text ("PSRE FILE EXPLORER / FAT32 read-only browser ...") showed through the widgets,
 "Refresh" was clipped, a stray "NAME" row sat under the table header, header captions did not line up with the columns, the status

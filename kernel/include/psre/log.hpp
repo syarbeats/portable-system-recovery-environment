@@ -2,7 +2,7 @@
 #define PSRE_LOG_HPP
 
 namespace psre::log {
-    void write(const char* message);
+void write(const char *message);
 }
 
 #endif

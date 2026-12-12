@@ -11,7 +11,10 @@ static void write_u32(uint32_t value) {
     char buf[11];
     unsigned i = 10;
     buf[i] = '\0';
-    do { buf[--i] = (char)('0' + (value % 10)); value /= 10; } while (value && i);
+    do {
+        buf[--i] = (char)('0' + (value % 10));
+        value /= 10;
+    } while (value && i);
     serial_write(&buf[i]);
 }
 
@@ -23,8 +26,10 @@ void psre_cpu_report(void) {
     serial_write("\n[M003] CPU brand: ");
     serial_write(info.brand[0] ? info.brand : "not available");
     serial_write("\n[M003] CPU family/model/stepping: ");
-    write_u32(info.family); serial_write("/");
-    write_u32(info.model); serial_write("/");
+    write_u32(info.family);
+    serial_write("/");
+    write_u32(info.model);
+    serial_write("/");
     write_u32(info.stepping);
     serial_write("\n");
 }

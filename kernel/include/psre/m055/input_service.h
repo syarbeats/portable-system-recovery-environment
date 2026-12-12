@@ -2,6 +2,7 @@
 #define PSRE_M055_INPUT_SERVICE_H
 #include <stdbool.h>
 #include <stdint.h>
+
 typedef struct {
     bool initialized;
     bool usb_input_available;
@@ -12,6 +13,7 @@ typedef struct {
     uint64_t idle_cycles;
     uint64_t poll_errors;
 } psre_m055_status_t;
+
 /* Initializes the input service without making GUI startup depend on USB. */
 bool psre_m055_initialize(void);
 /* Bounded HID/event pump. Safe to call when no USB device is available. */

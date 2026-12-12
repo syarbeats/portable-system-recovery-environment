@@ -3,12 +3,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 #define PSRE_M019_MAX_INTERFACES 16u
-#define PSRE_M019_MAX_ENDPOINTS 32u
+#define PSRE_M019_MAX_ENDPOINTS  32u
+
 typedef struct {
     uint8_t address, attributes;
     uint16_t max_packet_size;
     uint8_t interval;
 } psre_m019_endpoint_t;
+
 typedef struct {
     uint8_t number, alternate_setting, class_code, subclass, protocol;
     uint8_t endpoint_count;
@@ -16,6 +18,7 @@ typedef struct {
     bool hid_descriptor_present;
     uint16_t hid_report_descriptor_length;
 } psre_m019_interface_t;
+
 typedef struct {
     bool attempted, success;
     uint16_t configuration_total_length;
@@ -27,6 +30,7 @@ typedef struct {
     psre_m019_endpoint_t endpoints[PSRE_M019_MAX_ENDPOINTS];
     uint32_t failure_stage;
 } psre_m019_status_t;
+
 bool psre_m019_read_configuration(void);
 void psre_m019_report(void);
 const psre_m019_status_t *psre_m019_get_status(void);

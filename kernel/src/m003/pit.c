@@ -5,7 +5,7 @@
 
 #define PIT_CHANNEL0 0x40
 #define PIT_COMMAND  0x43
-#define PIT_BASE_HZ 1193182u
+#define PIT_BASE_HZ  1193182u
 
 static volatile uint64_t g_ticks = 0;
 
@@ -19,10 +19,16 @@ static void pit_irq(psre_interrupt_frame_t *frame) {
 }
 
 void psre_pit_initialize(uint32_t frequency_hz) {
-    if (frequency_hz == 0) frequency_hz = 100;
+    if (frequency_hz == 0) {
+        frequency_hz = 100;
+    }
     uint32_t divisor = PIT_BASE_HZ / frequency_hz;
-    if (divisor == 0) divisor = 1;
-    if (divisor > 0xFFFF) divisor = 0xFFFF;
+    if (divisor == 0) {
+        divisor = 1;
+    }
+    if (divisor > 0xFFFF) {
+        divisor = 0xFFFF;
+    }
 
     psre_irq_register(0, pit_irq);
 
