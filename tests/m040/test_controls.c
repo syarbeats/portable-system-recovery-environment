@@ -35,11 +35,15 @@ bool psre_m036_get_app(psre_m036_app_id_t id, psre_m036_app_info_t *out) {
     return true;
 }
 
+/* Container 0's generation changes when its window closes and the slot is reused by another window. */
+static uint32_t container_generation = 1;
+
 bool psre_m038_get_container(psre_m038_container_id_t id, psre_m038_container_info_t *out) {
     if (id) {
         return false;
     }
-    *out = (psre_m038_container_info_t){.used = true, .app = 0, .window = 0};
+    *out =
+        (psre_m038_container_info_t){.used = true, .app = 0, .window = 0, .generation = container_generation};
     return true;
 }
 
@@ -159,6 +163,25 @@ int main(void) {
     assert(psre_m040_get_geometry(table, &gx, &gy, &gw, &gh) && gx == 20 &&
            gw == 300); /* failed calls change nothing */
     assert(psre_m040_render_container(0));
+    /* The window that owned container 0 closes and the slot is reused by another window: the old controls
+       must not be drawn in the new window or accept its input, and their slots must be reclaimed. */
+    uint8_t controls_before = psre_m040_get_status()->control_count;
+    assert(controls_before > 0);
+    ++container_generation;
+    unsigned draws_before = draws;
+    assert(psre_m040_render_window(0));
+    assert(draws == draws_before); /* nothing of the closed window is painted */
+    assert(psre_m040_get_status()->control_count == 0);
+    assert(!psre_m040_set_value(progress, 10) && !psre_m040_get_table_selection(table, &selected));
+    input.mouse_x = win.x + 2 + 200 + 10;
+    input.mouse_y = win.y + 24 + 10 + 22;
+    assert(!psre_m040_handle_event(&table_click));
+    for (uint8_t i = 0; i < PSRE_M040_MAX_CONTROLS; ++i) { /* every slot is usable again (no leak) */
+        assert(psre_m040_create(0, PSRE_M040_PROGRESS, "P", 10, 10, 100, 40) != PSRE_M040_INVALID_CONTROL);
+    }
+    ++container_generation; /* closing again frees all of them */
+    assert(psre_m040_create(0, PSRE_M040_PROGRESS, "P", 10, 10, 100, 40) != PSRE_M040_INVALID_CONTROL);
+    assert(psre_m040_get_status()->control_count == 1);
     puts("M040 advanced GUI controls host tests: PASS");
     return 0;
 }

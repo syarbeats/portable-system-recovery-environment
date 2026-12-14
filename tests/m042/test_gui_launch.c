@@ -464,7 +464,7 @@ int main(int argc, char **argv) {
         click_at(wi.x + 2 + rc[5].x + rc[5].w / 2, wi.y + 24 + rc[5].y + rc[5].h / 2);
         CHECK(ex->page == 0u);
     } else {
-        CHECK(strncmp(msg, "FAT32 not mounted", 17) == 0);
+        CHECK(strncmp(msg, "Volume not mounted", 18) == 0);
         CHECK(ex->directory_count == 0u);
     }
 

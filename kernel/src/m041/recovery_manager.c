@@ -230,10 +230,10 @@ bool psre_m041_initialize(psre_m038_container_id_t container) {
     if (state.path_widget == PSRE_M038_INVALID_WIDGET) {
         return false;
     }
-    info_widget = psre_m038_add_label(container, "FAT32 / 8.3 paths | Source media: READ ONLY", L.margin,
+    info_widget = psre_m038_add_label(container, "FAT32 or NTFS | Source media: READ ONLY", L.margin,
                                       L.y_info, (uint32_t)L.usable);
-    state.status_widget = psre_m038_add_label(container, "Ready. Mount a FAT32 volume to begin.", L.margin,
-                                              L.y_status, (uint32_t)L.usable);
+    state.status_widget = psre_m038_add_label(container, "Ready. Mount a FAT32 or NTFS volume to begin.",
+                                              L.margin, L.y_status, (uint32_t)L.usable);
     if (state.status_widget == PSRE_M038_INVALID_WIDGET) {
         return false;
     }
@@ -257,7 +257,7 @@ bool psre_m041_initialize(psre_m038_container_id_t container) {
     state.initialized = true;
     state.mounted = psre_fat32_is_mounted();
     copy_text(state.current_path, "/", sizeof(state.current_path));
-    set_status(state.mounted ? "FAT32 volume already mounted." : "Ready. Select Mount Volume.");
+    set_status(state.mounted ? "Volume already mounted." : "Ready. Select Mount Volume.");
     serial_write("[M041] Recovery Manager GUI initialized.\n");
     return true;
 }
@@ -287,7 +287,7 @@ bool psre_m041_execute(psre_m041_action_t a) {
          a == PSRE_M041_ACTION_RECOVER || a == PSRE_M041_ACTION_QUEUE_ADD);
     if (needs_path &&
         (!psre_m038_get_text(state.container, state.path_widget, path, sizeof(path)) || !path[0])) {
-        set_status("Enter a FAT 8.3 path first.");
+        set_status("Enter a file path first.");
         ++state.failures;
         return false;
     }
@@ -298,7 +298,7 @@ bool psre_m041_execute(psre_m041_action_t a) {
         case PSRE_M041_ACTION_MOUNT:
             ok = psre_fat32_mount_first();
             state.mounted = ok;
-            set_status(ok ? "FAT32 mounted read-only." : "Mount failed; inspect storage diagnostics.");
+            set_status(ok ? "Volume mounted read-only." : "Mount failed; inspect storage diagnostics.");
             break;
         case PSRE_M041_ACTION_LIST:
             if (!state.mounted) {

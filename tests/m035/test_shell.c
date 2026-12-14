@@ -236,6 +236,14 @@ bool psre_m034_set_overlay_painter(psre_m034_desktop_painter_t p) {
     return p != 0;
 }
 
+static psre_m034_window_painter_t saved_window_painter;
+static unsigned window_paints;
+
+bool psre_m034_set_window_painter(psre_m034_window_painter_t p) {
+    saved_window_painter = p;
+    return p != 0;
+}
+
 static bool render_result = true;
 static unsigned render_calls;
 
@@ -244,6 +252,10 @@ bool psre_m034_render(void) {
     ++render_calls;
     if (saved_painter) {
         (void)saved_painter();
+    }
+    if (saved_window_painter) { /* the real M034 calls it once per window, back to front */
+        ++window_paints;
+        (void)saved_window_painter(0);
     }
     if (saved_overlay) {
         (void)saved_overlay();
@@ -293,6 +305,11 @@ bool psre_m061_on_event(psre_m036_app_id_t a, const psre_input_event_t *e, void 
 }
 
 bool psre_m061_render(void) {
+    return true;
+}
+
+bool psre_m061_render_window(psre_m034_window_id_t w) {
+    (void)w;
     return true;
 }
 
@@ -351,6 +368,12 @@ int main(void) {
     wm_status.initialized = true;
     render_result = false;          /* the first render reports a drawing hiccup ... */
     assert(psre_m035_initialize()); /* ... which must NOT make GUI initialization fail (M049 relies on it) */
+    /* Window contents are painted per window, back to front, so background controls never cover a window in
+       front of them (the overlay keeps only taskbar, menu, diagnostics and modal dialogs). */
+    assert(saved_window_painter != 0 && saved_overlay != 0);
+    unsigned paints_before = window_paints;
+    (void)psre_m034_render();
+    assert(window_paints == paints_before + 1u);
     render_result = true;
     assert(saved_callback && saved_painter);
     assert(psre_m035_get_status()->initialized);

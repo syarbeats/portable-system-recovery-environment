@@ -1,6 +1,8 @@
 #include <psre/m006/fs.h>
 #include <psre/m005/storage.h>
 #include <psre/m047/block.h>
+#include <psre/m071/ntfs.h>
+#include <psre/m071/volumes.h>
 #include <psre/serial.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -38,6 +40,14 @@ static uint64_t last_error_lba;
 static uint32_t last_error_cluster;
 static uint8_t io_sector[SECTOR_SIZE] __attribute__((aligned(16)));
 static uint8_t cluster_sector[SECTOR_SIZE] __attribute__((aligned(16)));
+
+/* Which file system is mounted: 0 (none), PSRE_VOLUME_FAT32 or PSRE_VOLUME_NTFS (M071). */
+static uint8_t fs_type;
+/* M007 working directory: a FAT32 cluster or an NTFS MFT record, plus the display path. */
+static uint32_t cwd_cluster;
+static uint64_t cwd_ref = PSRE_NTFS_ROOT_REF;
+static char cwd_path[PSRE_FS_MAX_PATH] = "/";
+static bool m007_ready;
 
 static uint16_t rd16(const uint8_t *p) {
     return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
@@ -221,72 +231,55 @@ static void report_error(void) {
     }
 }
 
-bool psre_fat32_mount_first(void) {
-    mounted_usb = false;
+static void reset_mount_state(void) {
+    psre_fat32_volume_t empty = {0};
+    mounted = empty;
     is_mounted = false;
+    mounted_usb = false;
     max_data_cluster = 0;
     last_error = FSERR_NONE;
-    const psre_ata_device_t *ds = psre_storage_get_devices();
-    for (uint8_t d = 0; d < PSRE_STORAGE_MAX_DEVICES; ++d) {
-        if (!ds[d].present) {
-            continue;
-        }
-        psre_fat32_volume_t v = {0};
-        if (psre_fat32_probe(d, 0, &v)) {
-            mounted = v;
-            is_mounted = true;
-        } else {
-            if (!psre_ata_read_sector(d, 0, io_sector) || io_sector[510] != 0x55 || io_sector[511] != 0xAA) {
-                continue;
-            }
-            for (unsigned p = 0; p < 4 && !is_mounted; ++p) {
-                const uint8_t *e = &io_sector[446 + p * 16];
-                uint8_t type = e[4];
-                uint32_t start = rd32(&e[8]);
-                if (!start || !(type == 0x0B || type == 0x0C || type == 0x1B || type == 0x1C)) {
-                    continue;
-                }
-                if (psre_fat32_probe(d, start, &v)) {
-                    mounted = v;
-                    is_mounted = true;
-                }
-            }
-        }
-        if (is_mounted) {
-            break;
-        }
-    }
-    if (!is_mounted) {
-        serial_write("[M006] No mountable FAT32 volume found.\n");
-        return false;
-    }
+    fs_type = 0;
+    psre_ntfs_unmount();
+    m007_ready = false; /* the working directory belongs to the previous volume */
+}
+
+/* Checks the FAT32 geometry of "mounted" and completes the mount. */
+static bool finish_fat32_mount(void) {
+    const char *who = mounted_usb ? "[M047] USB " : "[M006] ";
     uint64_t overhead =
         (uint64_t)mounted.reserved_sectors + (uint64_t)mounted.fat_count * mounted.sectors_per_fat;
     if (overhead >= mounted.total_sectors) {
-        is_mounted = false;
-        serial_write("[M006] Invalid FAT32 layout: metadata exceeds volume.\n");
+        serial_write(who);
+        serial_write("Invalid FAT32 layout: metadata exceeds volume.\n");
         return false;
     }
-    uint64_t data_sectors = mounted.total_sectors - overhead;
-    uint64_t data_clusters = data_sectors / mounted.sectors_per_cluster;
+    uint64_t data_clusters = (mounted.total_sectors - overhead) / mounted.sectors_per_cluster;
     if (data_clusters < 1 || data_clusters > 0x0FFFFFEEu) {
-        is_mounted = false;
-        serial_write("[M006] Invalid FAT32 data-cluster count.\n");
+        serial_write(who);
+        serial_write("Invalid FAT32 data-cluster count.\n");
         return false;
     }
     max_data_cluster = (uint32_t)data_clusters + 1u;
     if (mounted.root_cluster < 2 || mounted.root_cluster > max_data_cluster) {
-        is_mounted = false;
-        serial_write("[M006] Invalid FAT32 root cluster: ");
+        serial_write(who);
+        serial_write("Invalid FAT32 root cluster: ");
         write_dec(mounted.root_cluster);
         serial_write("\n");
         return false;
     }
     /* Ensure the FAT has enough entries for every data cluster. */
     if ((uint64_t)mounted.sectors_per_fat * (SECTOR_SIZE / 4u) < (uint64_t)max_data_cluster + 1u) {
-        is_mounted = false;
-        serial_write("[M006] Invalid FAT32 layout: FAT is too small.\n");
+        serial_write(who);
+        serial_write("Invalid FAT32 layout: FAT is too small.\n");
         return false;
+    }
+    is_mounted = true;
+    fs_type = PSRE_VOLUME_FAT32;
+    if (mounted_usb) {
+        serial_write("[M047] USB FAT32 mounted read-only; partition LBA ");
+        write_dec(mounted.partition_lba);
+        serial_write("\n");
+        return true;
     }
     serial_write("[M006] FAT32 mounted read-only: device ");
     write_dec(mounted.device_index);
@@ -300,61 +293,237 @@ bool psre_fat32_mount_first(void) {
     return true;
 }
 
-bool psre_fat32_mount_usb(void) {
-    is_mounted = false;
-    mounted_usb = false;
-    max_data_cluster = 0;
-    last_error = FSERR_NONE;
-    const psre_m047_status_t *u = psre_m047_get_status();
-    if (!u || !u->ready || u->block_size != 512u) {
-        serial_write("[M047] USB block device is not ready.\\n");
+/* M071: the NTFS engine reads volume-relative sectors through the same path as FAT32 (ATA, AHCI or USB). */
+static bool ntfs_sector_reader(void *ctx, uint64_t rel_sector, uint8_t *buffer) {
+    (void)ctx;
+    return read_rel(rel_sector, buffer);
+}
+
+static bool mount_ntfs(const psre_volume_t *v) {
+    mounted.valid = true;
+    mounted.device_index = v->device;
+    mounted.partition_lba = v->lba;
+    mounted.total_sectors = v->sectors;
+    mounted_usb = v->usb;
+    is_mounted = true; /* read_rel() needs this while the engine reads the boot sector and $MFT */
+    fs_type = PSRE_VOLUME_NTFS;
+    if (!psre_ntfs_mount(ntfs_sector_reader, 0, v->sectors)) {
+        is_mounted = false;
+        fs_type = 0;
+        serial_write(v->usb ? "[M047] USB NTFS mount failed: " : "[M006] NTFS mount failed: ");
+        serial_write(psre_ntfs_last_error());
+        serial_write("\n");
         return false;
     }
-    psre_fat32_volume_t v = {0};
-    if (psre_fat32_probe_usb(0, &v)) {
-        mounted = v;
-        is_mounted = true;
-    } else if (psre_m047_read_sectors(0, 1, io_sector) && io_sector[510] == 0x55 && io_sector[511] == 0xAA) {
-        for (unsigned p = 0; p < 4 && !is_mounted; p++) {
-            const uint8_t *e = &io_sector[446 + p * 16];
-            uint8_t t = e[4];
-            uint32_t start = rd32(&e[8]);
-            if (!start || !(t == 0x0B || t == 0x0C || t == 0x1B || t == 0x1C)) {
-                continue;
-            }
-            if (psre_fat32_probe_usb(start, &v)) {
-                mounted = v;
-                is_mounted = true;
-            }
+    const psre_ntfs_volume_t *n = psre_ntfs_get_volume();
+    serial_write(v->usb ? "[M047] USB NTFS mounted read-only" : "[M006] NTFS mounted read-only: device ");
+    if (!v->usb) {
+        write_dec(v->device);
+    }
+    serial_write(", partition LBA ");
+    write_dec(v->lba);
+    serial_write(", label '");
+    serial_write(n->label);
+    serial_write("', NTFS ");
+    write_dec(n->major_version);
+    serial_write(".");
+    write_dec(n->minor_version);
+    serial_write(", cluster ");
+    write_dec(n->cluster_size);
+    serial_write(" bytes, MFT records ");
+    write_dec(n->mft_records);
+    serial_write("\n");
+    if (n->dirty) {
+        serial_write("[M071] Warning: the volume is marked dirty (Windows did not shut down cleanly, or Fast "
+                     "Startup/hibernation is on). Reading is safe; files changed just before shutdown may be "
+                     "stale.\n");
+    }
+    return true;
+}
+
+/* Mounts one volume found by the M071 scanner. Any previous mount is dropped first. */
+static bool mount_volume(const psre_volume_t *v) {
+    reset_mount_state();
+    if (v->fs == PSRE_VOLUME_NTFS) {
+        return mount_ntfs(v);
+    }
+    psre_fat32_volume_t fv = {0};
+    bool found = v->usb ? psre_fat32_probe_usb(v->lba, &fv) : psre_fat32_probe(v->device, v->lba, &fv);
+    if (!found) {
+        serial_write("[M006] FAT32 boot sector is no longer readable.\n");
+        return false;
+    }
+    mounted = fv;
+    mounted_usb = v->usb;
+    if (!finish_fat32_mount()) {
+        reset_mount_state();
+        return false;
+    }
+    return true;
+}
+
+static psre_volume_t scanned[PSRE_VOLUMES_MAX];
+static uint32_t scanned_count;
+
+/* Mounts the preferred volume; if it cannot be mounted, tries the others in disk order. */
+static bool mount_best(void) {
+    uint32_t first = psre_volumes_preferred(scanned, scanned_count);
+    if (mount_volume(&scanned[first])) {
+        return true;
+    }
+    for (uint32_t i = 0; i < scanned_count; ++i) {
+        if (i != first && mount_volume(&scanned[i])) {
+            return true;
         }
     }
-    if (!is_mounted) {
-        serial_write("[M047] No FAT32 volume found on USB.\\n");
+    return false;
+}
+
+bool psre_fat32_mount_first(void) {
+    reset_mount_state();
+    scanned_count = psre_volumes_scan(false, scanned, PSRE_VOLUMES_MAX);
+    if (!scanned_count) {
+        serial_write("[M006] No mountable FAT32 or NTFS volume found.\n");
         return false;
     }
-    uint64_t overhead =
-        (uint64_t)mounted.reserved_sectors + (uint64_t)mounted.fat_count * mounted.sectors_per_fat;
-    if (overhead >= mounted.total_sectors) {
-        serial_write("[M047] Invalid USB FAT32 layout.\\n");
+    return mount_best();
+}
+
+bool psre_fat32_mount_usb(void) {
+    reset_mount_state();
+    const psre_m047_status_t *u = psre_m047_get_status();
+    if (!u || !u->ready || u->block_size != 512u) {
+        serial_write("[M047] USB block device is not ready.\n");
         return false;
     }
-    uint64_t clusters = (mounted.total_sectors - overhead) / mounted.sectors_per_cluster;
-    if (!clusters || clusters > 0x0FFFFFEEu) {
-        serial_write("[M047] Invalid USB FAT32 cluster count.\\n");
+    scanned_count = psre_volumes_scan(true, scanned, PSRE_VOLUMES_MAX);
+    if (!scanned_count) {
+        serial_write("[M047] No FAT32 or NTFS volume found on USB.\n");
         return false;
     }
-    max_data_cluster = (uint32_t)clusters + 1u;
-    if (mounted.root_cluster < 2 || mounted.root_cluster > max_data_cluster ||
-        (uint64_t)mounted.sectors_per_fat * 128u < (uint64_t)max_data_cluster + 1u) {
-        serial_write("[M047] Invalid USB FAT32 geometry.\\n");
+    if (!mount_best()) {
         return false;
     }
-    mounted_usb = true;
-    is_mounted = true;
     (void)psre_m007_change_dir("/");
-    serial_write("[M047] USB FAT32 mounted read-only; partition LBA ");
+    return true;
+}
+
+static void write_padded(const char *text, uint32_t width) {
+    uint32_t n = 0;
+    while (text[n]) {
+        serial_write_char(text[n++]);
+    }
+    while (n++ < width) {
+        serial_write_char(' ');
+    }
+}
+
+static void write_dec_padded(uint64_t value, uint32_t width) {
+    char digits[21];
+    uint32_t n = 0;
+    do {
+        digits[n++] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value && n < sizeof(digits) - 1u);
+    char text[21];
+    for (uint32_t i = 0; i < n; ++i) {
+        text[i] = digits[n - 1u - i];
+    }
+    text[n] = 0;
+    write_padded(text, width);
+}
+
+void psre_fs_list_volumes(void) {
+    scanned_count = psre_volumes_scan(false, scanned, PSRE_VOLUMES_MAX);
+    if (!scanned_count) {
+        serial_write("[M071] No FAT32 or NTFS volumes found on ATA/SATA disks.\n");
+        return;
+    }
+    uint32_t preferred = psre_volumes_preferred(scanned, scanned_count);
+    serial_write("#   FS     Disk  Partition        Start LBA     Size MiB  Notes\n");
+    for (uint32_t i = 0; i < scanned_count; ++i) {
+        const psre_volume_t *v = &scanned[i];
+        char partition[24];
+        uint32_t n = 0;
+        for (const char *t = psre_volume_scheme_name(v->scheme); *t && n < 16u; ++t) {
+            partition[n++] = *t;
+        }
+        if (v->partition) {
+            partition[n++] = ' ';
+            partition[n++] = '#';
+            if (v->partition >= 100u) {
+                partition[n++] = (char)('0' + v->partition / 100u);
+            }
+            if (v->partition >= 10u) {
+                partition[n++] = (char)('0' + (v->partition / 10u) % 10u);
+            }
+            partition[n++] = (char)('0' + v->partition % 10u);
+        }
+        partition[n] = 0;
+        write_dec_padded(i + 1u, 4);
+        write_padded(psre_volume_fs_name(v->fs), 7);
+        write_dec_padded(v->device, 6);
+        write_padded(partition, 17);
+        write_dec_padded(v->lba, 14);
+        write_dec_padded(v->sectors / 2048u, 10);
+        if (v->efi_system) {
+            serial_write("EFI System Partition ");
+        }
+        if (v->recovery) {
+            serial_write("Windows Recovery ");
+        }
+        if (i == preferred) {
+            serial_write("<- default");
+        }
+        serial_write("\n");
+    }
+    serial_write("Use 'mount N' to mount volume N.\n");
+}
+
+bool psre_fs_mount_volume_number(uint32_t number) {
+    scanned_count = psre_volumes_scan(false, scanned, PSRE_VOLUMES_MAX);
+    if (!number || number > scanned_count) {
+        serial_write("[M071] No such volume; use 'volumes' to list them.\n");
+        return false;
+    }
+    return mount_volume(&scanned[number - 1u]);
+}
+
+const char *psre_fs_mounted_type_name(void) {
+    if (!is_mounted) {
+        return "none";
+    }
+    return fs_type == PSRE_VOLUME_NTFS ? "NTFS" : "FAT32";
+}
+
+bool psre_fs_report_mounted(void) {
+    if (!is_mounted || fs_type != PSRE_VOLUME_NTFS) {
+        return false;
+    }
+    const psre_ntfs_volume_t *n = psre_ntfs_get_volume();
+    serial_write(mounted_usb ? "[M006] NTFS mounted read-only (USB)\n  Device: USB"
+                             : "[M006] NTFS mounted read-only\n  Device: ");
+    if (!mounted_usb) {
+        write_dec(mounted.device_index);
+    }
+    serial_write("\n  Partition LBA: ");
     write_dec(mounted.partition_lba);
-    serial_write("\\n");
+    serial_write("\n  Label: ");
+    serial_write(n->label);
+    serial_write("\n  NTFS version: ");
+    write_dec(n->major_version);
+    serial_write(".");
+    write_dec(n->minor_version);
+    serial_write("\n  Total sectors: ");
+    write_dec(n->total_sectors);
+    serial_write("\n  Cluster size: ");
+    write_dec(n->cluster_size);
+    serial_write(" bytes\n  MFT LCN: ");
+    write_dec(n->mft_lcn);
+    serial_write("\n  MFT records: ");
+    write_dec(n->mft_records);
+    serial_write("\n  Volume state: ");
+    serial_write(n->dirty ? "dirty (not cleanly unmounted)\n" : "clean\n");
     return true;
 }
 
@@ -363,10 +532,13 @@ bool psre_fat32_is_mounted(void) {
 }
 
 const psre_fat32_volume_t *psre_fat32_get_mounted(void) {
-    return is_mounted ? &mounted : 0;
+    return (is_mounted && fs_type == PSRE_VOLUME_FAT32) ? &mounted : 0;
 }
 
 bool psre_fat32_list_root(void) {
+    if (is_mounted && fs_type == PSRE_VOLUME_NTFS) {
+        return psre_m007_list_dir("/");
+    }
     last_error = FSERR_NONE;
     if (!is_mounted) {
         set_error(FSERR_NOT_MOUNTED, 0, 0);
@@ -421,6 +593,15 @@ bool psre_fat32_list_root(void) {
 }
 
 bool psre_fat32_cat_root(const char *short_name) {
+    if (is_mounted && fs_type == PSRE_VOLUME_NTFS && short_name && *short_name) {
+        char path[PSRE_FS_MAX_PATH] = "/";
+        size_t n = 1;
+        for (size_t i = 0; short_name[i] && n < sizeof(path) - 1; ++i) {
+            path[n++] = short_name[i];
+        }
+        path[n] = 0;
+        return psre_m007_cat_path(path);
+    }
     last_error = FSERR_NONE;
     if (!is_mounted) {
         set_error(FSERR_NOT_MOUNTED, 0, 0);
@@ -538,10 +719,8 @@ bool psre_fat32_cat_root(const char *short_name) {
     return true;
 }
 
-/* M007: path-aware, read-only FAT32 operations. Long File Names are not yet supported. */
-static uint32_t cwd_cluster;
-static char cwd_path[PSRE_FS_MAX_PATH] = "/";
-static bool m007_ready;
+/* M007: path-aware, read-only FAT32 operations. Long File Names are not yet supported (NTFS has long names).
+ */
 
 static bool find_entry_in_dir(uint32_t dir_cluster, const char *name, uint8_t out[32]) {
     uint32_t c = dir_cluster;
@@ -708,6 +887,211 @@ static bool find_path_entry(const char *path, uint8_t out[32]) {
     return find_entry_in_dir(parent, leaf, out);
 }
 
+/* ---- M071: NTFS paths -----------------------------------------------------------------------------------
+ */
+static void ntfs_report(void) {
+    serial_write("[M071] NTFS: ");
+    serial_write(psre_ntfs_last_error());
+    serial_write("\n");
+}
+
+/* Resolves a path (absolute, or relative to the working directory) to the entry it names. "." and ".." are
+   supported; the root directory is reported with the name "/". */
+static bool ntfs_walk(const char *path, psre_ntfs_entry_t *out) {
+    if (!path || !out) {
+        return false;
+    }
+    char work[PSRE_FS_MAX_PATH];
+    size_t len = 0;
+    while (path[len] && len < sizeof(work) - 1) {
+        work[len] = path[len];
+        ++len;
+    }
+    if (path[len]) {
+        return false;
+    }
+    work[len] = 0;
+    uint64_t current = (work[0] == '/' || !m007_ready) ? PSRE_NTFS_ROOT_REF : cwd_ref;
+    bool current_is_dir = true;
+    bool have_entry = false;
+    size_t pos = 0;
+    while (pos < len) {
+        while (work[pos] == '/') {
+            ++pos;
+        }
+        if (pos >= len) {
+            break;
+        }
+        size_t start = pos;
+        while (work[pos] && work[pos] != '/') {
+            ++pos;
+        }
+        work[pos] = 0;
+        const char *part = &work[start];
+        if (!current_is_dir) {
+            return false; /* a path cannot continue below a file */
+        }
+        if (part[0] == '.' && part[1] == 0) {
+            ++pos;
+            continue;
+        }
+        if (part[0] == '.' && part[1] == '.' && part[2] == 0) {
+            if (current != PSRE_NTFS_ROOT_REF) {
+                if (!psre_ntfs_stat(current, out)) {
+                    return false;
+                }
+                current = (out->parent_ref >= 16u || out->parent_ref == PSRE_NTFS_ROOT_REF)
+                              ? out->parent_ref
+                              : PSRE_NTFS_ROOT_REF;
+            }
+            have_entry = false;
+            ++pos;
+            continue;
+        }
+        if (!psre_ntfs_lookup(current, part, out)) {
+            return false;
+        }
+        current = out->ref;
+        current_is_dir = out->directory;
+        have_entry = true;
+        ++pos;
+    }
+    if (!have_entry) {
+        if (!psre_ntfs_stat(current, out)) {
+            return false;
+        }
+        if (current == PSRE_NTFS_ROOT_REF) {
+            out->name[0] = '/';
+            out->name[1] = 0;
+        }
+    }
+    return true;
+}
+
+static bool ntfs_resolve_dir(const char *path, uint64_t *ref) {
+    psre_ntfs_entry_t e;
+    if (!ntfs_walk(path, &e)) {
+        return false;
+    }
+    if (!e.directory) {
+        return false;
+    }
+    *ref = e.ref;
+    return true;
+}
+
+static void ntfs_print_entry(const psre_ntfs_entry_t *e) {
+    serial_write(e->directory ? "DIR  " : "FILE ");
+    serial_write(" ");
+    write_dec(e->size);
+    serial_write("  ");
+    serial_write(e->name);
+    if (e->name_truncated) {
+        serial_write("...");
+    }
+    serial_write("\n");
+}
+
+static bool ntfs_print_cb(void *ctx, const psre_ntfs_entry_t *e) {
+    (void)ctx;
+    ntfs_print_entry(e);
+    return true;
+}
+
+typedef struct {
+    psre_m007_dir_entry_t *entries;
+    uint32_t capacity;
+    uint32_t *count;
+} ntfs_fill_t;
+
+static bool ntfs_fill_cb(void *ctx, const psre_ntfs_entry_t *e) {
+    ntfs_fill_t *f = (ntfs_fill_t *)ctx;
+    if (*f->count >= f->capacity) {
+        return true; /* keep counting the total */
+    }
+    psre_m007_dir_entry_t *out = &f->entries[*f->count];
+    size_t i = 0;
+    for (; e->name[i] && i < sizeof(out->name) - 1; ++i) {
+        out->name[i] = e->name[i];
+    }
+    out->name[i] = 0;
+    out->size = e->size > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)e->size;
+    out->first_cluster = (uint32_t)e->ref; /* NTFS: MFT record number */
+    out->attributes = (uint8_t)(e->attributes & 0xFFu);
+    ++*f->count;
+    return true;
+}
+
+/* Finds a file (not a directory) for cat/crc32/recover; prints the reason on failure. */
+static bool ntfs_open_file_path(const char *path, const char *who, psre_ntfs_entry_t *e) {
+    if (!ntfs_walk(path, e)) {
+        serial_write(who);
+        serial_write(" File not found.\n");
+        ntfs_report();
+        return false;
+    }
+    if (e->directory) {
+        serial_write(who);
+        serial_write(" That path is a directory, not a file.\n");
+        return false;
+    }
+    return true;
+}
+
+/* Streams a file through fn in sector-sized pieces. */
+typedef void (*ntfs_chunk_fn)(void *ctx, const uint8_t *data, uint32_t length);
+
+static bool ntfs_stream_file(const psre_ntfs_entry_t *e, ntfs_chunk_fn fn, void *ctx) {
+    uint64_t offset = 0;
+    while (offset < e->size) {
+        uint32_t got = 0;
+        if (!psre_ntfs_read_file(e->ref, offset, io_sector, SECTOR_SIZE, &got)) {
+            ntfs_report();
+            return false;
+        }
+        if (!got) {
+            serial_write("[M071] NTFS: file data ended before the recorded size.\n");
+            return false;
+        }
+        fn(ctx, io_sector, got);
+        offset += got;
+    }
+    return true;
+}
+
+static void crc_chunk(void *ctx, const uint8_t *data, uint32_t length) {
+    uint32_t *crc = (uint32_t *)ctx;
+    for (uint32_t i = 0; i < length; i++) {
+        *crc ^= data[i];
+        for (unsigned bit = 0; bit < 8; bit++) {
+            *crc = (*crc >> 1) ^ (0xEDB88320u & (uint32_t) - (int32_t)(*crc & 1u));
+        }
+    }
+}
+
+static void cat_chunk(void *ctx, const uint8_t *data, uint32_t length) {
+    (void)ctx;
+    for (uint32_t i = 0; i < length; i++) {
+        unsigned char ch = data[i];
+        if (ch == '\n') {
+            serial_write("\n");
+        } else if (ch == '\r' || ch == '\t' || (ch >= 0x20 && ch < 0x7f)) {
+            serial_write_char((char)ch);
+        } else {
+            serial_write_char('.');
+        }
+    }
+}
+
+static void print_crc32(uint32_t crc) {
+    static const char hex[] = "0123456789ABCDEF";
+    serial_write("CRC32: 0x");
+    for (int shift = 28; shift >= 0; shift -= 4) {
+        serial_write_char(hex[(crc >> shift) & 15]);
+    }
+    serial_write("\n");
+}
+
 static void print_entry(uint8_t e[32]) {
     char name[14];
     format_short_name(e, name);
@@ -720,10 +1104,17 @@ static void print_entry(uint8_t e[32]) {
 }
 
 bool psre_m007_change_dir(const char *path) {
-    uint32_t target;
+    uint32_t target = 0;
+    uint64_t target_ref = PSRE_NTFS_ROOT_REF;
     char ignored[2];
     last_error = FSERR_NONE;
-    if (!resolve_dir_path(path && *path ? path : "/", &target, ignored, sizeof(ignored))) {
+    if (fs_type == PSRE_VOLUME_NTFS) {
+        if (!ntfs_resolve_dir(path && *path ? path : "/", &target_ref)) {
+            serial_write("[M007] Directory not found.\n");
+            ntfs_report();
+            return false;
+        }
+    } else if (!resolve_dir_path(path && *path ? path : "/", &target, ignored, sizeof(ignored))) {
         serial_write("[M007] Directory not found or invalid 8.3 path.\n");
         if (last_error != FSERR_NONE) {
             report_error();
@@ -793,6 +1184,7 @@ bool psre_m007_change_dir(const char *path) {
         cwd_path[i] = display[i];
     }
     cwd_cluster = target;
+    cwd_ref = target_ref;
     m007_ready = true;
     return true;
 }
@@ -800,6 +1192,7 @@ bool psre_m007_change_dir(const char *path) {
 const char *psre_m007_get_cwd(void) {
     if (!m007_ready) {
         cwd_cluster = mounted.root_cluster;
+        cwd_ref = PSRE_NTFS_ROOT_REF;
         cwd_path[0] = '/';
         cwd_path[1] = 0;
         m007_ready = true;
@@ -811,6 +1204,20 @@ bool psre_m007_list_dir(const char *path) {
     if (!is_mounted) {
         serial_write("[M007] No mounted filesystem.\n");
         return false;
+    }
+    if (fs_type == PSRE_VOLUME_NTFS) {
+        uint64_t dir = m007_ready ? cwd_ref : PSRE_NTFS_ROOT_REF;
+        if (path && *path && !ntfs_resolve_dir(path, &dir)) {
+            serial_write("[M007] Directory not found.\n");
+            ntfs_report();
+            return false;
+        }
+        serial_write("Type  Size       Name\n");
+        if (!psre_ntfs_read_dir(dir, ntfs_print_cb, 0, 0)) {
+            ntfs_report();
+            return false;
+        }
+        return true;
     }
     uint32_t dir = cwd_cluster;
     char ignored[2];
@@ -868,6 +1275,18 @@ bool psre_m007_read_dir(const char *path, psre_m007_dir_entry_t *entries, uint32
     *count = 0;
     *total = 0;
     last_error = FSERR_NONE;
+    if (fs_type == PSRE_VOLUME_NTFS) {
+        uint64_t ref = m007_ready ? cwd_ref : PSRE_NTFS_ROOT_REF;
+        if (path && *path && !ntfs_resolve_dir(path, &ref)) {
+            return false;
+        }
+        ntfs_fill_t fill = {entries, capacity, count};
+        if (!psre_ntfs_read_dir(ref, ntfs_fill_cb, &fill, total)) {
+            ntfs_report();
+            return false;
+        }
+        return true;
+    }
     uint32_t dir = cwd_cluster;
     char ignored[2];
     if (path && *path && !resolve_dir_path(path, &dir, ignored, sizeof(ignored))) {
@@ -924,7 +1343,54 @@ bool psre_m007_read_dir(const char *path, psre_m007_dir_entry_t *entries, uint32
     return false;
 }
 
+static bool ntfs_stat_path(const char *path) {
+    psre_ntfs_entry_t e;
+    if (!ntfs_walk(path, &e)) {
+        serial_write("[M007] Entry not found.\n");
+        ntfs_report();
+        return false;
+    }
+    static const char hex[] = "0123456789ABCDEF";
+    serial_write("Name: ");
+    serial_write(e.name);
+    serial_write("\nType: ");
+    serial_write(e.directory ? "Directory" : "File");
+    serial_write("\nSize: ");
+    write_dec(e.size);
+    serial_write("\nAttributes: 0x");
+    for (int shift = 12; shift >= 0; shift -= 4) {
+        serial_write_char(hex[(e.attributes >> shift) & 15]);
+    }
+    if (e.attributes & 0x0001u) {
+        serial_write(" read-only");
+    }
+    if (e.attributes & 0x0002u) {
+        serial_write(" hidden");
+    }
+    if (e.attributes & 0x0004u) {
+        serial_write(" system");
+    }
+    if (e.attributes & 0x0200u) {
+        serial_write(" sparse");
+    }
+    if (e.attributes & 0x0800u) {
+        serial_write(" compressed");
+    }
+    if (e.attributes & 0x4000u) {
+        serial_write(" encrypted");
+    }
+    serial_write("\nMFT record: ");
+    write_dec(e.ref);
+    serial_write("\nParent record: ");
+    write_dec(e.parent_ref);
+    serial_write("\n");
+    return true;
+}
+
 bool psre_m007_stat(const char *path) {
+    if (fs_type == PSRE_VOLUME_NTFS) {
+        return ntfs_stat_path(path);
+    }
     uint8_t e[32];
     if (!find_path_entry(path, e)) {
         serial_write("[M007] Entry not found (8.3 path required).\n");
@@ -950,6 +1416,18 @@ bool psre_m007_stat(const char *path) {
 }
 
 bool psre_m007_crc32(const char *path) {
+    if (fs_type == PSRE_VOLUME_NTFS) {
+        psre_ntfs_entry_t f;
+        if (!ntfs_open_file_path(path, "[M007]", &f)) {
+            return false;
+        }
+        uint32_t crc = 0xFFFFFFFFu;
+        if (!ntfs_stream_file(&f, crc_chunk, &crc)) {
+            return false;
+        }
+        print_crc32(crc ^ 0xFFFFFFFFu);
+        return true;
+    }
     uint8_t e[32];
     if (!find_path_entry(path, e)) {
         serial_write("[M007] File not found (8.3 path required).\n");
@@ -1021,6 +1499,19 @@ bool psre_m007_crc32(const char *path) {
 }
 
 bool psre_m007_cat_path(const char *path) {
+    if (fs_type == PSRE_VOLUME_NTFS) {
+        psre_ntfs_entry_t f;
+        if (!ntfs_open_file_path(path, "[M007]", &f)) {
+            return false;
+        }
+        if (!f.size) {
+            serial_write("[empty file]\n");
+            return true;
+        }
+        bool ok = ntfs_stream_file(&f, cat_chunk, 0);
+        serial_write("\n");
+        return ok;
+    }
     uint8_t e[32];
     if (!find_path_entry(path, e)) {
         serial_write("[M007] File not found (8.3 path required).\n");
@@ -1229,10 +1720,96 @@ void psre_m008_clear(void) {
     serial_write("[M008] RAM workspace cleared.\n");
 }
 
+/* Stores a loaded file as the M008 session: hashes it and records the source path. Takes ownership of buf. */
+static bool m008_commit(const char *path, uint8_t *buf, uint32_t size) {
+    if (m008_data) {
+        kfree(m008_data);
+    }
+    m008_data = buf;
+    m008_size = size;
+    uint32_t crc = 0xFFFFFFFFu;
+    sha256_ctx sh;
+    sha_init(&sh);
+    if (size) {
+        sha_update(&sh, buf, size);
+    }
+    for (uint32_t i = 0; i < size; i++) {
+        crc ^= buf[i];
+        for (unsigned b = 0; b < 8; b++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t) - (int32_t)(crc & 1u));
+        }
+    }
+    m008_crc32 = crc ^ 0xFFFFFFFFu;
+    sha_final(&sh, m008_sha256);
+    size_t i = 0;
+    while (path[i] && i < sizeof(m008_source) - 1) {
+        m008_source[i] = path[i];
+        i++;
+    }
+    m008_source[i] = 0;
+    m008_session_id++;
+    m008_valid = true;
+    serial_write("[M008] File staged in RAM. Bytes=");
+    write_dec(size);
+    serial_write(" CRC32=0x");
+    m008_hex((uint8_t *)&m008_crc32, 0); /* print CRC in network order below */
+    {
+        static const char h[] = "0123456789ABCDEF";
+        for (int shf = 28; shf >= 0; shf -= 4) {
+            serial_write_char(h[(m008_crc32 >> shf) & 15]);
+        }
+    }
+    serial_write("\n[M008] SHA256=");
+    m008_hex(m008_sha256, 32);
+    serial_write("\n");
+    return true;
+}
+
+typedef struct {
+    uint8_t *buf;
+    uint32_t used;
+} m008_copy_t;
+
+static void m008_copy_chunk(void *ctx, const uint8_t *data, uint32_t length) {
+    m008_copy_t *c = (m008_copy_t *)ctx;
+    for (uint32_t i = 0; i < length; i++) {
+        c->buf[c->used + i] = data[i];
+    }
+    c->used += length;
+}
+
+static bool m008_recover_ntfs(const char *path) {
+    psre_ntfs_entry_t f;
+    if (!ntfs_open_file_path(path, "[M008]", &f)) {
+        return false;
+    }
+    if (f.size > M008_MAX_FILE_BYTES) {
+        serial_write("[M008] File exceeds 128 KiB workspace limit.\n");
+        return false;
+    }
+    uint32_t size = (uint32_t)f.size;
+    uint8_t *buf = size ? (uint8_t *)kmalloc(size) : 0;
+    if (size && !buf) {
+        serial_write("[M008] RAM allocation failed; clear workspace or choose smaller file.\n");
+        return false;
+    }
+    m008_copy_t copy = {buf, 0};
+    if (!ntfs_stream_file(&f, m008_copy_chunk, &copy) || copy.used != size) {
+        if (buf) {
+            kfree(buf);
+        }
+        return false;
+    }
+    return m008_commit(path, buf, size);
+}
+
 bool psre_m008_recover(const char *path) {
     if (!is_mounted) {
-        serial_write("[M008] Mount a FAT32 volume first.\n");
+        serial_write("[M008] Mount a FAT32 or NTFS volume first.\n");
         return false;
+    }
+    if (fs_type == PSRE_VOLUME_NTFS) {
+        return m008_recover_ntfs(path);
     }
     uint8_t e[32];
     last_error = FSERR_NONE;
@@ -1313,47 +1890,7 @@ bool psre_m008_recover(const char *path) {
         report_error();
         return false;
     }
-    if (m008_data) {
-        kfree(m008_data);
-    }
-    m008_data = buf;
-    m008_size = size;
-    uint32_t crc = 0xFFFFFFFFu;
-    sha256_ctx sh;
-    sha_init(&sh);
-    if (size) {
-        sha_update(&sh, buf, size);
-    }
-    for (uint32_t i = 0; i < size; i++) {
-        crc ^= buf[i];
-        for (unsigned b = 0; b < 8; b++) {
-            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t) - (int32_t)(crc & 1u));
-        }
-    }
-    m008_crc32 = crc ^ 0xFFFFFFFFu;
-    sha_final(&sh, m008_sha256);
-    size_t i = 0;
-    while (path[i] && i < sizeof(m008_source) - 1) {
-        m008_source[i] = path[i];
-        i++;
-    }
-    m008_source[i] = 0;
-    m008_session_id++;
-    m008_valid = true;
-    serial_write("[M008] File staged in RAM. Bytes=");
-    write_dec(size);
-    serial_write(" CRC32=0x");
-    m008_hex((uint8_t *)&m008_crc32, 0); /* print CRC in network order below */
-    {
-        static const char h[] = "0123456789ABCDEF";
-        for (int shf = 28; shf >= 0; shf -= 4) {
-            serial_write_char(h[(m008_crc32 >> shf) & 15]);
-        }
-    }
-    serial_write("\n[M008] SHA256=");
-    m008_hex(m008_sha256, 32);
-    serial_write("\n");
-    return true;
+    return m008_commit(path, buf, size);
 }
 
 void psre_m008_workspace_info(void) {

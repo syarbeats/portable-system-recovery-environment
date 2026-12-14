@@ -109,6 +109,16 @@ static bool failing_painter(void) {
 }
 
 static int overlay_calls;
+static psre_m034_window_id_t painted[16];
+static int painted_count;
+
+static bool record_window_painter(psre_m034_window_id_t id) {
+    if (painted_count < 16) {
+        painted[painted_count] = id;
+    }
+    ++painted_count;
+    return true;
+}
 
 static bool test_overlay(void) {
     ++overlay_calls;
@@ -202,6 +212,22 @@ int main(void) {
     assert(psre_m034_render());
     assert(psre_m034_get_status()->draw_warnings == warn0 + 1);
     assert(psre_m034_set_overlay_painter(0));
+    /* Window content painter: once per window, back to front, so the focused window's controls come last and
+       a background window's controls are painted before (and covered by) the windows in front of it. */
+    assert(psre_m034_set_window_painter(record_window_painter));
+    painted_count = 0;
+    assert(psre_m034_render());
+    assert(painted_count == (int)psre_m034_get_status()->window_count && painted_count > 1);
+    assert(painted[painted_count - 1] == psre_m034_get_status()->focused_window);
+    psre_m034_window_id_t back = painted[0];
+    assert(psre_m034_focus(back)); /* raising a window moves its content to the end of the paint order */
+    painted_count = 0;
+    assert(psre_m034_render());
+    assert(painted[painted_count - 1] == back);
+    for (int i = 0; i + 1 < painted_count; ++i) {
+        assert(painted[i] != back);
+    }
+    assert(psre_m034_set_window_painter(0));
     puts("M034 host tests: PASS");
     return 0;
 }

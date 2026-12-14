@@ -10,6 +10,8 @@
 typedef struct {
     bool used, open, selection_changed;
     psre_m038_container_id_t container;
+    uint32_t
+        container_generation; /* the container this control was created in (see psre_m038_container_info_t) */
     psre_m040_type_t type;
     int32_t x, y, w, h, value, min, max, scroll;
     uint8_t count;
@@ -38,8 +40,37 @@ static psre_m032_color_t rgb(uint8_t r, uint8_t g, uint8_t b) {
     return c;
 }
 
+/* A control belongs to one container. When that container is destroyed (its window closed), its slot number
+   is reused by the next window, so the control must be freed rather than drawn in, or receive input from, a
+   different window. */
+static bool owner_alive(const control_t *c) {
+    psre_m038_container_info_t ci;
+    return psre_m038_get_container(c->container, &ci) && ci.used && ci.generation == c->container_generation;
+}
+
+static bool release_if_orphaned(control_t *c) {
+    if (!c->used || owner_alive(c)) {
+        return false;
+    }
+    *c = (control_t){0};
+    if (status.control_count) {
+        --status.control_count;
+    }
+    return true;
+}
+
+static void release_orphans(void) {
+    for (uint8_t i = 0; i < PSRE_M040_MAX_CONTROLS; ++i) {
+        (void)release_if_orphaned(&controls[i]);
+    }
+}
+
 static control_t *get(psre_m040_control_id_t id) {
-    return status.initialized && id < PSRE_M040_MAX_CONTROLS && controls[id].used ? &controls[id] : 0;
+    if (!status.initialized || id >= PSRE_M040_MAX_CONTROLS || !controls[id].used ||
+        release_if_orphaned(&controls[id])) {
+        return 0;
+    }
+    return &controls[id];
 }
 
 static bool origin(control_t *c, int32_t *ox, int32_t *oy) {
@@ -80,10 +111,18 @@ psre_m040_control_id_t psre_m040_create(psre_m038_container_id_t c, psre_m040_ty
         ++status.errors;
         return PSRE_M040_INVALID_CONTROL;
     }
+    release_orphans(); /* reclaim slots of controls whose window has closed */
     for (uint8_t i = 0; i < PSRE_M040_MAX_CONTROLS; ++i) {
         if (!controls[i].used) {
-            controls[i] = (control_t){
-                .used = true, .container = c, .type = t, .x = x, .y = y, .w = w, .h = h, .max = 100};
+            controls[i] = (control_t){.used = true,
+                                      .container = c,
+                                      .container_generation = ci.generation,
+                                      .type = t,
+                                      .x = x,
+                                      .y = y,
+                                      .w = w,
+                                      .h = h,
+                                      .max = 100};
             cp(controls[i].title, title);
             ++status.control_count;
             return i;
@@ -373,9 +412,38 @@ bool psre_m040_render_container(psre_m038_container_id_t id) {
     if (!status.initialized) {
         return false;
     }
+    release_orphans();
     bool ok = true;
     for (uint8_t i = 0; i < PSRE_M040_MAX_CONTROLS; ++i) {
         if (controls[i].used && controls[i].container == id) {
+            ok = draw(&controls[i]) && ok;
+        }
+    }
+    ++status.redraws;
+    return ok;
+}
+
+bool psre_m040_render_modal(void) {
+    if (!status.initialized || !status.modal_visible) {
+        return status.initialized;
+    }
+    bool ok = psre_m032_fill_rect(20, 20, 440, 150, rgb(22, 37, 55));
+    ok = psre_m032_draw_rect(20, 20, 440, 150, rgb(90, 150, 190)) && ok;
+    ok = text(modal_title, 34, 34, 400, rgb(245, 248, 252)) && ok;
+    ok = text(modal_message, 34, 62, 410, rgb(225, 232, 240)) && ok;
+    ok = text("Press Enter or Escape to close", 34, 130, 400, rgb(180, 205, 225)) && ok;
+    return ok;
+}
+
+bool psre_m040_render_window(psre_m034_window_id_t window) {
+    if (!status.initialized) {
+        return false;
+    }
+    release_orphans();
+    bool ok = true;
+    for (uint8_t i = 0; i < PSRE_M040_MAX_CONTROLS; ++i) {
+        psre_m038_container_info_t ci;
+        if (controls[i].used && psre_m038_get_container(controls[i].container, &ci) && ci.window == window) {
             ok = draw(&controls[i]) && ok;
         }
     }
@@ -387,19 +455,14 @@ bool psre_m040_render(void) {
     if (!status.initialized) {
         return false;
     }
+    release_orphans();
     bool ok = true;
     for (uint8_t i = 0; i < PSRE_M040_MAX_CONTROLS; ++i) {
         if (controls[i].used) {
             ok = draw(&controls[i]) && ok;
         }
     }
-    if (status.modal_visible) {
-        ok = psre_m032_fill_rect(20, 20, 440, 150, rgb(22, 37, 55)) && ok;
-        ok = psre_m032_draw_rect(20, 20, 440, 150, rgb(90, 150, 190)) && ok;
-        ok = text(modal_title, 34, 34, 400, rgb(245, 248, 252)) && ok;
-        ok = text(modal_message, 34, 62, 410, rgb(225, 232, 240)) && ok;
-        ok = text("Press Enter or Escape to close", 34, 130, 400, rgb(180, 205, 225)) && ok;
-    }
+    ok = psre_m040_render_modal() && ok;
     ++status.redraws;
     return ok;
 }
@@ -424,6 +487,7 @@ bool psre_m040_handle_event(const psre_input_event_t *e) {
     if (e->type != PSRE_INPUT_MOUSE_BUTTON_DOWN) {
         return false;
     }
+    release_orphans();
     for (int i = (int)PSRE_M040_MAX_CONTROLS - 1; i >= 0; --i) {
         control_t *c = &controls[i];
         int32_t ox, oy;

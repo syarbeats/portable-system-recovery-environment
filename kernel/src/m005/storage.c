@@ -215,6 +215,10 @@ void psre_storage_record_readable(void) {
     ++stats.readable_devices;
 }
 
+void psre_storage_record_ntfs(void) {
+    ++stats.ntfs_volumes;
+}
+
 void psre_storage_record_fat32(void) {
     ++stats.fat32_volumes;
 }
@@ -257,5 +261,7 @@ void psre_storage_report(void) {
     dec(stats.readable_devices);
     serial_write(" FAT32=");
     dec(stats.fat32_volumes);
+    serial_write(" NTFS=");
+    dec(stats.ntfs_volumes);
     serial_write("\n------------------------\n");
 }

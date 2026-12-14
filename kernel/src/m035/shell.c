@@ -327,13 +327,25 @@ static bool draw_taskbar_and_menu(void) {
     return ok;
 }
 
-/* Painted by M034 on every render (after windows, before the pointer): application controls and
-   content first, then taskbar and Start menu on top. */
-static bool shell_overlay(void) {
+/* Painted by M034 before the windows on every render: layout first, so every window paints final geometry. */
+static bool shell_desktop(void) {
     (void)psre_m039_reflow_all();
-    bool ok = psre_m038_render();
-    ok = psre_m040_render() && ok;
-    ok = psre_m061_render() && ok;
+    (void)psre_m038_reconcile();
+    return psre_m035_draw_desktop();
+}
+
+/* Painted by M034 right after each window, back to front: that window's widgets, controls and terminal text.
+   A window in front is drawn afterwards and covers them, so background controls never show through. */
+static bool shell_window_content(psre_m034_window_id_t window) {
+    bool ok = psre_m038_render_window(window);
+    ok = psre_m040_render_window(window) && ok;
+    ok = psre_m061_render_window(window) && ok;
+    return ok;
+}
+
+/* Painted by M034 after all windows, before the pointer: things that belong on top of every window. */
+static bool shell_overlay(void) {
+    bool ok = psre_m040_render_modal();
     ok = psre_m067_render() && ok; /* USB/input diagnostics (opens by itself while input is missing) */
     ok = draw_taskbar_and_menu() && ok;
     return ok;
@@ -401,7 +413,8 @@ bool psre_m035_initialize(void) {
             return false;
         }
     }
-    if (!psre_m034_set_desktop_painter(psre_m035_draw_desktop) ||
+    if (!psre_m034_set_desktop_painter(shell_desktop) ||
+        !psre_m034_set_window_painter(shell_window_content) ||
         !psre_m034_set_overlay_painter(shell_overlay)) {
         return false;
     }

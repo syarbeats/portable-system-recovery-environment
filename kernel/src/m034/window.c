@@ -32,6 +32,7 @@ static psre_m030_subscription_t input_subscription;
 static int32_t drag_dx, drag_dy;
 static psre_m034_desktop_painter_t desktop_painter;
 static psre_m034_desktop_painter_t overlay_painter;
+static psre_m034_window_painter_t window_painter;
 static void input_callback(const psre_input_event_t *event, void *context);
 
 static psre_m032_color_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -230,6 +231,9 @@ bool psre_m034_render(void) {
         }
         bool focused = (zi == z_count - 1u);
         ok = draw_window_3d(w, focused, rgb(238, 241, 245), rgb(25, 32, 42)) && ok;
+        if (window_painter) {
+            ok = window_painter(w->id) && ok; /* this window's controls, before any window in front of it */
+        }
     }
     if (overlay_painter) {
         ok = overlay_painter() && ok;
@@ -249,6 +253,14 @@ bool psre_m034_set_overlay_painter(psre_m034_desktop_painter_t painter) {
         return false;
     }
     overlay_painter = painter;
+    return true;
+}
+
+bool psre_m034_set_window_painter(psre_m034_window_painter_t painter) {
+    if (!status.initialized) {
+        return false;
+    }
+    window_painter = painter;
     return true;
 }
 

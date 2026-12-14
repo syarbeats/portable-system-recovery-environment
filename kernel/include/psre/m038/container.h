@@ -35,6 +35,10 @@ typedef struct {
     uint8_t widget_count;
     psre_m038_widget_id_t focused_widget;
     uint32_t events, clicks, key_inputs, redraws;
+    /* Unique per created container (never reused, never 0). Container ids are slot numbers and are reused
+       after a window closes; a module that keeps state per container (M040 controls) must compare this value
+       too. */
+    uint32_t generation;
 } psre_m038_container_info_t;
 
 typedef struct {
@@ -81,6 +85,8 @@ bool psre_m038_render_container(psre_m038_container_id_t container);
 bool psre_m038_focus(psre_m038_container_id_t container, psre_m038_widget_id_t widget);
 bool psre_m038_handle_event(const psre_input_event_t *event);
 bool psre_m038_render(void);
+/* Renders only the containers that belong to one window (used for back-to-front painting). */
+bool psre_m038_render_window(psre_m034_window_id_t window);
 const psre_m038_status_t *psre_m038_get_status(void);
 void psre_m038_report(void);
 #endif

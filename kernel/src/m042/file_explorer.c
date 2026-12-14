@@ -115,7 +115,7 @@ bool psre_m042_refresh(void) {
         if (!psre_m007_read_dir(current_path, directory, PSRE_M007_MAX_DIRECTORY_ENTRIES, &count, &total)) {
             state.directory_count = state.directory_total = 0;
             ++state.errors;
-            set_status("Directory read failed. Check FAT32 mount and path.");
+            set_status("Directory read failed. Check the mount and path.");
             return false;
         }
         state.directory_count = count;
@@ -642,7 +642,7 @@ bool psre_m042_initialize(psre_m038_container_id_t container) {
     if (select_widget == PSRE_M038_INVALID_WIDGET) {
         return false;
     }
-    status_widget = psre_m038_add_label(container, "Initializing FAT32 Explorer...", L.margin, L.y_status,
+    status_widget = psre_m038_add_label(container, "Initializing File Explorer...", L.margin, L.y_status,
                                         (uint32_t)L.usable);
     if (status_widget == PSRE_M038_INVALID_WIDGET) {
         return false;
@@ -664,7 +664,7 @@ bool psre_m042_initialize(psre_m038_container_id_t container) {
     (void)psre_m038_set_text(container, path_widget, current_path);
     serial_write("[M042] GUI File Explorer initialized.\n");
     if (!state.mounted) {
-        set_status("FAT32 not mounted. Use M041 Mount Volume or mount from CLI.");
+        set_status("Volume not mounted. Use M041 Mount Volume or mount from CLI.");
         return true;
     }
     return psre_m042_refresh();

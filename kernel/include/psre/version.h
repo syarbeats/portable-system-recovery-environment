@@ -4,8 +4,8 @@
    matching CHANGELOG_<version>.md. */
 #define PSRE_VERSION_MAJOR  4
 #define PSRE_VERSION_MINOR  9
-#define PSRE_VERSION_PATCH  29
-#define PSRE_VERSION_STRING "4.9.29"
-#define PSRE_VERSION_TAG    "SATA/AHCI disk support"
+#define PSRE_VERSION_PATCH  31
+#define PSRE_VERSION_STRING "4.9.31"
+#define PSRE_VERSION_TAG    "GUI window drawing fix"
 #define PSRE_BUILD_RANGE    "M001-M058"
 #endif

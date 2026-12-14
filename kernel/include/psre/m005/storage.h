@@ -22,7 +22,7 @@ typedef struct {
 } psre_ata_device_t;
 
 typedef struct {
-    uint32_t detected_devices, readable_devices, fat32_volumes;
+    uint32_t detected_devices, readable_devices, fat32_volumes, ntfs_volumes;
 } psre_storage_stats_t;
 
 bool psre_storage_detect_all(void);
@@ -31,5 +31,6 @@ const psre_storage_stats_t *psre_storage_get_stats(void);
 bool psre_ata_read_sector(uint8_t device_index, uint64_t lba, void *buffer);
 void psre_storage_record_readable(void);
 void psre_storage_record_fat32(void);
+void psre_storage_record_ntfs(void);
 void psre_storage_report(void);
 #endif
