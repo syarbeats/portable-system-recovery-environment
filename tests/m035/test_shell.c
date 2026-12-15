@@ -12,6 +12,10 @@
 #include <psre/m003/pit.h>
 #include <psre/serial.h>
 #include "../common/m062_stub.h"
+#include <psre/m072/clock.h>
+
+extern bool psre_test_cmos_ok;
+extern psre_m072_cmos_raw_t psre_test_cmos_raw;
 
 static psre_m031_framebuffer_t fb;
 static psre_m030_status_t input_status;
@@ -205,9 +209,19 @@ bool psre_m032_clip_rect(psre_m032_rect_t *r) {
     return r != 0;
 }
 
+static char drawn_text[8192]; /* every string drawn, newline separated (cleared by the clock tests) */
+static size_t drawn_len;
+
 bool psre_m033_draw_string(const char *s, const psre_m033_text_style_t *st) {
     assert(s && st);
     ++draws;
+    for (const char *p = s; *p && drawn_len + 2u < sizeof(drawn_text); ++p) {
+        drawn_text[drawn_len++] = *p;
+    }
+    if (drawn_len + 1u < sizeof(drawn_text)) {
+        drawn_text[drawn_len++] = '\n';
+    }
+    drawn_text[drawn_len] = 0;
     return true;
 }
 
@@ -401,7 +415,8 @@ int main(void) {
     assert(
         strcmp(win[0].text,
                "SYSTEM INFORMATION\n\nArchitecture: x86_64\nBoot: UEFI / Limine\nGraphics: M031-M033\nWindow "
-               "Manager: M034\nGUI Shell: M035\nApplication Framework: M036\n\nClock: system uptime") == 0);
+               "Manager: M034\nGUI Shell: M035\nApplication Framework: M036\n\nClock: CMOS RTC + time zone "
+               "(M072)") == 0);
 
     assert(psre_m035_launch_app(PSRE_M035_APP_RECOVERY));
     assert(psre_m035_launch_app(PSRE_M035_APP_USB_MANAGER));
@@ -480,6 +495,106 @@ int main(void) {
         wm_status.cursor_y = 40;
         send(mouse_down);
         assert(diag_hides == 2 && !diag_visible_flag);
+    }
+    /* without an RTC the tray shows the uptime */
+    {
+        drawn_len = 0;
+        (void)psre_m035_render();
+        assert(strstr(drawn_text, "uptime\n"));
+    }
+    /* with an RTC: local time and date in the tray, redraw once per wall-clock second */
+    {
+        psre_m072_cmos_raw_t raw = {.second = 0x05,
+                                    .minute = 0x39,
+                                    .hour = 0x09,
+                                    .day = 0x15,
+                                    .month = 0x12,
+                                    .year = 0x26,
+                                    .century = 0x20,
+                                    .status_b = 0x02};
+        psre_test_cmos_raw = raw;
+        psre_test_cmos_ok = true;
+        assert(psre_m072_initialize("tz=+07:00"));
+        drawn_len = 0;
+        (void)psre_m035_render();
+        assert(strstr(drawn_text, "16:39:05\n15 Dec 2026\n"));
+        assert(!psre_m035_get_status()->calendar_open);
+        unsigned r0 = render_calls;
+        assert(!psre_m035_refresh_clock() && render_calls == r0);
+        fake_ticks += 100u;
+        assert(psre_m035_refresh_clock() && render_calls == r0 + 1u);
+        assert(!psre_m035_refresh_clock() && render_calls == r0 + 1u);
+        /* changing the time zone changes the shown second: redrawn on the next refresh */
+        assert(psre_m072_set_offset_minutes(0));
+        assert(psre_m035_refresh_clock() && render_calls == r0 + 2u);
+        assert(psre_m072_set_offset_minutes(420));
+        (void)psre_m035_render();
+
+        /* clicking the clock tray (right end of the taskbar) opens the calendar flyout */
+        psre_input_event_t click = {
+            .type = PSRE_INPUT_MOUSE_BUTTON_DOWN, .device = PSRE_INPUT_DEVICE_MOUSE, .code = 1, .buttons = 1};
+        wm_status.cursor_x = 800 - 8 - 112 + 50;
+        wm_status.cursor_y = 600 - 15;
+        drawn_len = 0;
+        send(click);
+        const psre_m035_status_t *st = psre_m035_get_status();
+        assert(st->calendar_open && st->calendar_year == 2026 && st->calendar_month == 12);
+        assert(strstr(drawn_text, "Tuesday, 15 December 2026"));
+        assert(strstr(drawn_text, "UTC+07:00   Uptime "));
+        assert(strstr(drawn_text, "December 2026"));
+        assert(strstr(drawn_text, "Mo\nTu\nWe\nTh\nFr\nSa\nSu\n1\n2\n"));
+        assert(strstr(drawn_text, "\n31\n"));
+        /* flyout origin: (800-288-8, 600-30-278-8) = (504, 284); next-month button at +252,+74 */
+        wm_status.cursor_x = 504 + 288 - 14 - 11;
+        wm_status.cursor_y = 284 + 74 + 11;
+        send(click);
+        assert(st->calendar_open && st->calendar_year == 2027 && st->calendar_month == 1);
+        wm_status.cursor_x = 504 + 14 + 11; /* previous month, twice */
+        send(click);
+        send(click);
+        assert(st->calendar_year == 2026 && st->calendar_month == 11);
+        drawn_len = 0;
+        (void)psre_m035_render();
+        assert(strstr(drawn_text, "November 2026") && strstr(drawn_text, "\n30\n") &&
+               !strstr(drawn_text, "\n31\n"));
+        wm_status.cursor_x = 504 + 144; /* the month title returns to today */
+        send(click);
+        assert(st->calendar_month == 12 && st->calendar_open);
+        wm_status.cursor_x = 504 + 100; /* elsewhere inside: stays open */
+        wm_status.cursor_y = 284 + 200;
+        send(click);
+        assert(st->calendar_open);
+        /* Esc closes it */
+        psre_input_event_t esc_key = {
+            .type = PSRE_INPUT_KEY_DOWN, .device = PSRE_INPUT_DEVICE_KEYBOARD, .character = 0x1b};
+        send(esc_key);
+        assert(!st->calendar_open);
+        /* the clock toggles it; a click outside closes it; opening Start closes it */
+        wm_status.cursor_x = 800 - 60;
+        wm_status.cursor_y = 600 - 15;
+        send(click);
+        assert(st->calendar_open);
+        send(click);
+        assert(!st->calendar_open);
+        send(click);
+        wm_status.cursor_x = 400;
+        wm_status.cursor_y = 100;
+        send(click);
+        assert(!st->calendar_open);
+        psre_m035_toggle_calendar();
+        assert(st->calendar_open);
+        psre_m035_toggle_start_menu();
+        assert(st->start_menu_open && !st->calendar_open);
+        psre_m035_toggle_start_menu();
+        /* January 2027 starts on a Friday: four blank cells, then 1 */
+        psre_m035_toggle_calendar();
+        wm_status.cursor_x = 504 + 288 - 14 - 11;
+        wm_status.cursor_y = 284 + 74 + 11;
+        send(click);
+        assert(st->calendar_year == 2027 && st->calendar_month == 1);
+        psre_m035_toggle_calendar();
+        assert(!st->calendar_open);
+        psre_test_cmos_ok = false;
     }
     assert(draws > 0);
     puts("M035 GUI shell host tests: PASS");

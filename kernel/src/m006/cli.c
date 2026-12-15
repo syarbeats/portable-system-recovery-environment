@@ -1,4 +1,5 @@
 #include <psre/m070/ahci.h>
+#include <psre/m072/clock.h>
 #include <psre/m006/fs.h>
 #include <psre/m043/process.h>
 #include <psre/m044/msc.h>
@@ -137,6 +138,9 @@ static void help(void) {
         "PSRE recovery shell (read-only)\n"
         "  help          show commands\n"
         "  info          show storage/volume status\n"
+        "  date          show the date, time and time zone (also: time)\n"
+        "  timezone [Z]  show or set the time zone, e.g. timezone +07:00 (UTC, -05:00, +0530)\n"
+        "  rtc-sync      read the CMOS real-time clock again\n"
         "  sata-info     show AHCI controllers and SATA disks\n"
         "  volumes       list FAT32 and NTFS volumes on ATA/SATA disks\n"
         "  mount [N]     mount the largest data volume, or volume N from 'volumes'\n"
@@ -376,6 +380,32 @@ void psre_m006_execute(const char *input) {
         } else {
             serial_write("[M053] Port scan incomplete or Hub not probed.\n");
         }
+    } else if (equal(cmd, "date") || equal(cmd, "time") || equal(cmd, "m072-info")) {
+        psre_m072_report();
+    } else if (equal(cmd, "timezone") || equal(cmd, "tz")) {
+        int32_t minutes;
+        char zone[10];
+        if (!*arg) {
+            psre_m072_format_offset(psre_m072_get_offset_minutes(), zone);
+            serial_write("[M072] Time zone: ");
+            serial_write(zone);
+            serial_write("  (usage: timezone +07:00 | -05:00 | +0530 | UTC)\n");
+        } else if (psre_m072_parse_offset(arg, &minutes) && psre_m072_set_offset_minutes(minutes)) {
+            psre_m072_format_offset(minutes, zone);
+            serial_write("[M072] Time zone set to ");
+            serial_write(zone);
+            serial_write(" (until reboot).\n");
+            (void)psre_m034_render();
+            psre_m072_report();
+        } else {
+            serial_write("[M072] Invalid time zone. Use an offset from UTC-12:00 to UTC+14:00, e.g. timezone "
+                         "+07:00\n");
+        }
+    } else if (equal(cmd, "rtc-sync")) {
+        serial_write(psre_m072_resync() ? "[M072] Real-time clock read.\n"
+                                        : "[M072] Real-time clock read failed.\n");
+        (void)psre_m034_render();
+        psre_m072_report();
     } else if (equal(cmd, "volumes")) {
         psre_fs_list_volumes();
     } else if (equal(cmd, "mount")) {

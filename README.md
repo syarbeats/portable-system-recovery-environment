@@ -8,6 +8,8 @@ PSRE is a freestanding, x86_64 recovery operating environment that provides read
 
 <img width="1257" height="896" alt="image" src="https://github.com/user-attachments/assets/6a2e6e5d-9cd3-4ede-80e7-01ae919caea8" />
 
+<img width="1032" height="781" alt="image" src="https://github.com/user-attachments/assets/8bbc56e3-e112-4b95-b4c9-b1a771980e22" />
+
 
 ## Build
 
@@ -136,3 +138,14 @@ M058
 M058 adds a read-only xHCI/HID endpoint audit. It preserves the established Desktop startup and event-loop path. A successful desktop boot does not imply keyboard/mouse input is working; confirm Transfer Event completions and M030 input counters on the target machine.
 
 See docs/INTEGRATION_M001_M058.md and docs/M058_* for scope and validation limits.
+
+## Clock and time zone
+
+The clock at the right end of the taskbar shows the current time and date, read from the PC's CMOS real-time clock (PSRE never changes it). Click it for a calendar. The RTC holds local time on PCs that run Windows and usually UTC on Linux-only PCs; if the time is off by your UTC offset, set the time zone:
+
+```
+timezone +07:00      # in the PSRE terminal or serial console (until reboot)
+date                 # show date, time, time zone and RTC details
+```
+
+To make it permanent, build with `make PSRE_TZ=+07:00 iso`, or put `cmdline: tz=+07:00` in `limine.conf`. `make run` starts QEMU with `-rtc base=localtime`, so the clock matches your computer with the default setting; `make run QEMU_RTC="-rtc base=utc" PSRE_TZ=+07:00` simulates a UTC clock. See docs/M072_CLOCK.md.

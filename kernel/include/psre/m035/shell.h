@@ -20,6 +20,11 @@ typedef struct {
     uint8_t selected_menu_item;
     uint32_t input_events, redraws, app_launches;
     uint64_t uptime_seconds;
+    /* Taskbar clock: local wall-clock time from M072 (or the uptime when no RTC is available). */
+    uint64_t clock_seconds; /* the second the taskbar clock currently shows */
+    bool calendar_open;     /* the date/calendar flyout opened by clicking the clock */
+    uint16_t calendar_year; /* month shown in the flyout */
+    uint8_t calendar_month; /* 1..12 */
 } psre_m035_status_t;
 
 bool psre_m035_initialize(void);
@@ -29,6 +34,8 @@ bool psre_m035_render(void);
    Returns true if a redraw was done. */
 bool psre_m035_refresh_clock(void);
 bool psre_m035_draw_desktop(void);
+/* Opens/closes the calendar flyout above the taskbar clock (same as clicking the clock). */
+void psre_m035_toggle_calendar(void);
 bool psre_m035_handle_event(const psre_input_event_t *event);
 bool psre_m035_launch_app(psre_m035_app_t app);
 void psre_m035_toggle_start_menu(void);
