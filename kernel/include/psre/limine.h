@@ -65,6 +65,47 @@ struct limine_rsdp_request {
 };
 extern volatile struct limine_rsdp_request psre_rsdp_request;
 
+/* Boot modules ("module_path:" in limine.conf): the malware scanner's signature files. */
+#define LIMINE_MODULE_REQUEST_ID \
+    { LIMINE_COMMON_MAGIC_0, LIMINE_COMMON_MAGIC_1, 0x3e7e279702be32afULL, 0xca1c4f3bd1280ceeULL }
+
+struct limine_uuid {
+    uint32_t a;
+    uint16_t b;
+    uint16_t c;
+    uint8_t d[8];
+};
+
+struct limine_file {
+    uint64_t revision;
+    void *address;
+    uint64_t size;
+    char *path;
+    char *string; /* the module's command line */
+    uint32_t media_type;
+    uint32_t unused;
+    uint32_t tftp_ip;
+    uint32_t tftp_port;
+    uint32_t partition_index;
+    uint32_t mbr_disk_id;
+    struct limine_uuid gpt_disk_uuid;
+    struct limine_uuid gpt_part_uuid;
+    struct limine_uuid part_uuid;
+};
+
+struct limine_module_response {
+    uint64_t revision;
+    uint64_t module_count;
+    struct limine_file **modules;
+};
+
+struct limine_module_request {
+    uint64_t id[4];
+    uint64_t revision;
+    struct limine_module_response *response;
+};
+extern volatile struct limine_module_request psre_module_request;
+
 /* Executable command line ("cmdline:" in limine.conf). */
 #define LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID \
     { LIMINE_COMMON_MAGIC_0, LIMINE_COMMON_MAGIC_1, 0x4b161536e598651eULL, 0xb390ad4a2f1f303aULL }

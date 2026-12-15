@@ -1,4 +1,4 @@
-# PSRE Integrated Build 4.9.33: M001-M058 (version defined in kernel/include/psre/version.h)
+# PSRE Integrated Build 4.9.34: M001-M058 (version defined in kernel/include/psre/version.h)
 # Required: x86_64-elf GCC/G++, GNU binutils, NASM.
 
 CROSS ?= x86_64-elf-
@@ -14,6 +14,10 @@ LIMINE_DIR ?= third_party/limine
 # Time zone added to the CMOS clock for the taskbar, e.g. make PSRE_TZ=+07:00 (default: UTC).
 # Can also be set in limine.conf ("cmdline: tz=+07:00") or at run time with the "timezone" command.
 PSRE_TZ ?= UTC
+# Malware scanner (M073) signature files put on the ISO and loaded as boot modules: ClamAV-format
+# .hdb .hsb .mdb .msb .ndb .fp .sfp .ign2 files (see signatures/README.md and tools/clamav_import.sh).
+SIGNATURES_DIR ?= signatures
+SIGNATURE_FILES := $(wildcard $(foreach e,hdb hdu hsb hsu mdb mdu msb msu ndb ndu fp sfp ign2 ign,$(SIGNATURES_DIR)/*.$(e)))
 
 COMMON_FLAGS := -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector \
                 -fno-pic -fno-pie -m64 -mcmodel=kernel -mno-red-zone \
@@ -29,7 +33,7 @@ C_SOURCES := kernel/src/main.c kernel/src/serial.c kernel/src/limine_requests.c 
  kernel/src/memory_diag.c kernel/src/m003/cpu.c kernel/src/m003/idt.c \
  kernel/src/m003/init.c kernel/src/m003/panic.c kernel/src/m003/pic.c \
  kernel/src/m003/pit.c kernel/src/m004/pci.c kernel/src/m004/acpi.c \
- kernel/src/m004/init.c kernel/src/m010/usb.c kernel/src/m011/xhci.c kernel/src/m012/xhci_caps.c kernel/src/m013/m013.c kernel/src/m014/xhci_live.c kernel/src/m015/xhci_init.c kernel/src/m016/usb_ports.c kernel/src/m017/usb_enum.c kernel/src/m018/usb_enumerate.c kernel/src/m019/usb_config.c kernel/src/m020/usb_device.c kernel/src/m021/hid.c kernel/src/m022/interrupt.c kernel/src/m023/keyboard.c kernel/src/m024/mouse.c kernel/src/m025/input.c kernel/src/m027/keyboard.c kernel/src/m028/mouse.c kernel/src/m029/layout.c kernel/src/m030/input.c kernel/src/m031/framebuffer.c kernel/src/m032/graphics.c kernel/src/m033/font.c kernel/src/m034/window.c kernel/src/m035/shell.c kernel/src/m036/app.c kernel/src/m037/widget.c kernel/src/m038/container.c kernel/src/m039/layout.c kernel/src/m040/controls.c kernel/src/m041/recovery_manager.c kernel/src/m042/file_explorer.c kernel/src/m043/process.c kernel/src/m044/msc.c kernel/src/m045/bulk.c kernel/src/m046/bot.c kernel/src/m047/block.c kernel/src/m048/boot.c kernel/src/m049/usb_gui.c kernel/src/m050/event_loop.c kernel/src/m050/device_manager.c kernel/src/m051/device_lifecycle.c kernel/src/m052/usb_hub.c kernel/src/m053/hub_driver.c kernel/src/m054/xhci_slots.c kernel/src/m054/boot_ui.c kernel/src/m055/input_service.c kernel/src/m056/diagnostics.c kernel/src/m057/diagnostics.c kernel/src/m058/diagnostics.c kernel/src/m061/terminal.c kernel/src/m062/ui3d.c kernel/src/m067/diag.c kernel/src/m068/ps2.c kernel/src/m068/ports.c kernel/src/m070/ahci.c kernel/src/m071/ntfs.c kernel/src/m071/volumes.c kernel/src/m072/clock.c kernel/src/m072/rtc.c kernel/src/m005/storage.c kernel/src/m005/fat32.c \
+ kernel/src/m004/init.c kernel/src/m010/usb.c kernel/src/m011/xhci.c kernel/src/m012/xhci_caps.c kernel/src/m013/m013.c kernel/src/m014/xhci_live.c kernel/src/m015/xhci_init.c kernel/src/m016/usb_ports.c kernel/src/m017/usb_enum.c kernel/src/m018/usb_enumerate.c kernel/src/m019/usb_config.c kernel/src/m020/usb_device.c kernel/src/m021/hid.c kernel/src/m022/interrupt.c kernel/src/m023/keyboard.c kernel/src/m024/mouse.c kernel/src/m025/input.c kernel/src/m027/keyboard.c kernel/src/m028/mouse.c kernel/src/m029/layout.c kernel/src/m030/input.c kernel/src/m031/framebuffer.c kernel/src/m032/graphics.c kernel/src/m033/font.c kernel/src/m034/window.c kernel/src/m035/shell.c kernel/src/m036/app.c kernel/src/m037/widget.c kernel/src/m038/container.c kernel/src/m039/layout.c kernel/src/m040/controls.c kernel/src/m041/recovery_manager.c kernel/src/m042/file_explorer.c kernel/src/m043/process.c kernel/src/m044/msc.c kernel/src/m045/bulk.c kernel/src/m046/bot.c kernel/src/m047/block.c kernel/src/m048/boot.c kernel/src/m049/usb_gui.c kernel/src/m050/event_loop.c kernel/src/m050/device_manager.c kernel/src/m051/device_lifecycle.c kernel/src/m052/usb_hub.c kernel/src/m053/hub_driver.c kernel/src/m054/xhci_slots.c kernel/src/m054/boot_ui.c kernel/src/m055/input_service.c kernel/src/m056/diagnostics.c kernel/src/m057/diagnostics.c kernel/src/m058/diagnostics.c kernel/src/m061/terminal.c kernel/src/m062/ui3d.c kernel/src/m067/diag.c kernel/src/m068/ps2.c kernel/src/m068/ports.c kernel/src/m070/ahci.c kernel/src/m071/ntfs.c kernel/src/m071/volumes.c kernel/src/m072/clock.c kernel/src/m072/rtc.c kernel/src/m073/hash.c kernel/src/m073/pe.c kernel/src/m073/sigdb.c kernel/src/m073/heur.c kernel/src/m073/reg.c kernel/src/m073/scan.c kernel/src/m073/scan_boot.c kernel/src/m074/scan_app.c kernel/src/m005/storage.c kernel/src/m005/fat32.c \
  kernel/src/m005/init.c kernel/src/m006/fat32_fs.c kernel/src/m006/cli.c \
  arch/x86_64/m003/gdt.c
 CPP_SOURCES := kernel/src/subsystem.cpp
@@ -82,6 +86,12 @@ iso: $(BUILD)/psre.elf check-tools
 	@mkdir -p $(BUILD)/iso_root/boot/limine $(BUILD)/iso_root/EFI/BOOT
 	@cp $(BUILD)/psre.elf $(BUILD)/iso_root/boot/psre.elf
 	@cp limine.conf $(BUILD)/iso_root/boot/limine/limine.conf
+	@rm -rf $(BUILD)/iso_root/signatures && mkdir -p $(BUILD)/iso_root/signatures
+	@for f in $(SIGNATURE_FILES); do \
+	  cp "$$f" $(BUILD)/iso_root/signatures/ && \
+	  printf '    module_path: boot():/signatures/%s\n' "$$(basename "$$f")" >> $(BUILD)/iso_root/boot/limine/limine.conf; \
+	done
+	@echo "Malware signatures on the ISO: $(words $(SIGNATURE_FILES)) file(s) from $(SIGNATURES_DIR)/"
 	@cp $(LIMINE_DIR)/limine-bios.sys $(BUILD)/iso_root/boot/limine/
 	@cp $(LIMINE_DIR)/limine-bios-cd.bin $(BUILD)/iso_root/boot/limine/
 	@cp $(LIMINE_DIR)/limine-uefi-cd.bin $(BUILD)/iso_root/boot/limine/

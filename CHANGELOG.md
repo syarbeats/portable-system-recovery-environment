@@ -1,3 +1,30 @@
+## Build 4.9.34 — Offline malware scanner
+PSRE can now check the host PC's drives for malware while Windows is not running. Read-only: findings are
+listed, nothing on the drive is changed.
+- M073 (new) scanner engine: whole-file MD5/SHA-1/SHA-256 signatures (size-filtered: only files whose size is
+  in the database are hashed), PE section hashes, byte patterns indexed by two bytes of their longest literal;
+  ClamAV's text formats .hdb .hsb .mdb .msb .ndb .fp .sfp .ign2 (+ .hdu/.hsu/.mdu/.msu/.ndu); EICAR built in.
+- Heuristics: double/hidden extensions, programs disguised as documents, programs and scripts in Startup,
+  Temp, Public, loose in AppData/ProgramData, autorun.inf, hosts-file redirects, unusual PE structure.
+- Autostart checks from the offline registry (new read-only regf reader): HKLM and every user's Run/RunOnce/
+  Policies Run keys, Winlogon Shell/Userinit, Image File Execution Options debuggers (sticky-keys backdoor),
+  scheduled tasks. Commands are rated (encoded PowerShell, mshta/regsvr32/certutil tricks, Temp/AppData...).
+- Quick scan, full scan, folder scan, all internal drives; runs in the background (M050 task) with progress.
+- M074 (new) "Malware Scan" window: desktop/taskbar/Start-menu shield icon, buttons, folder box, progress,
+  results sorted by severity with details and SHA-256, low/info filter; compact layout on small screens.
+- Commands: scan quick|full [all], scan folder PATH, scan status|stop|results [level]|db, scan load PATH,
+  scan maxsize MB. Every finding is also logged on the serial console.
+- Signatures: files in signatures/ become ISO boot modules (Limine module request; make SIGNATURES_DIR=...),
+  or are loaded at run time from any drive; tools/clamav_import.sh unpacks ClamAV .cvd/.cld databases.
+- M006: by-reference node API (psre_fs_list_ref/open_ref/seek/read) for FAT32 and NTFS; multi-sector reads
+  for file data on AHCI and USB disks (NTFS bulk reader in M071) — about twice as fast in QEMU.
+- M050: room for 12 event-loop tasks (was 8).
+- Tests: tests/m073 (hash vectors, every signature feature, PE, heuristics, registry reader on libhivex hives
+  + corruption fuzzing, signature-parser fuzzing, engine end to end on a generated sample drive in every mode);
+  tests/m071 now also reads all 3,624 NTFS test files and a multi-cluster FAT32 file through the node API
+  (including the AHCI path); the GUI launch test opens Malware Scan at 11 screen sizes and runs scans.
+  tools/make_scan_test_disk.sh builds a harmless "infected" Windows test disk. All 45 test scripts pass.
+
 ## Build 4.9.33 — Taskbar wall clock (current time and date)
 The counter at the right end of the taskbar showed the time since boot (00:20:34). It now shows the current time.
 - New module M072 (`kernel/src/m072/clock.c`, `rtc.c`): reads the battery-backed CMOS real-time clock (ports

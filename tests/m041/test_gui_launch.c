@@ -354,7 +354,7 @@ int main(int argc, char **argv) {
 
     click_at(40, H - 15); /* the PSRE button */
     CHECK(psre_m035_get_status()->start_menu_open);
-    int menu_y = H - 30 - 30 * 6 - 8;
+    int menu_y = H - 30 - 30 * 7 - 8; /* 7 menu rows */
     if (menu_y < 4) {
         menu_y = 4; /* shell layout: first row is "PSRE Recovery Manager" */
     }

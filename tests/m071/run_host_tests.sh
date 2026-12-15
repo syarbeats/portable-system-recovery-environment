@@ -26,6 +26,16 @@ done
 cc "${FLAGS[@]}" "$ROOT/kernel/src/m006/fat32_fs.c" "$ROOT/kernel/src/m005/fat32.c" \
     "$ROOT/kernel/src/m071/ntfs.c" "$ROOT/kernel/src/m071/volumes.c" "$ROOT/tests/m071/test_fs_integration.c" \
     -o "$T/test_fs_integration"
+# A FAT32 volume with a multi-cluster file, for the node API's FAT32 read path (needs dosfstools + mtools).
+FAT_BIG=""
+if command -v mkfs.fat >/dev/null 2>&1 && command -v mcopy >/dev/null 2>&1; then
+    truncate -s 40M "$T/fat_big.img"
+    mkfs.fat -F 32 -s 8 -n BIGFAT "$T/fat_big.img" >/dev/null
+    python3 -c "import random,sys; random.seed(71); sys.stdout.buffer.write(random.randbytes(300001))" > "$T/BIG.BIN"
+    mcopy -i "$T/fat_big.img" "$T/BIG.BIN" ::/BIG.BIN
+    FAT_BIG="$T/fat_big.img $(python3 -c "import zlib; print('%08X' % zlib.crc32(open('$T/BIG.BIN','rb').read()))")"
+fi
+# shellcheck disable=SC2086
 "$T/test_fs_integration" "$T/ntfs_4k.img" "$T/ntfs_64k.img" "$T/fat32.img" \
-    "$ROOT/tests/m071/ntfs_4k.expected" "$ROOT/tests/m071/ntfs_64k.expected"
+    "$ROOT/tests/m071/ntfs_4k.expected" "$ROOT/tests/m071/ntfs_64k.expected" $FAT_BIG
 echo "M071 host tests: PASS"

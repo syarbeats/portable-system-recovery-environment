@@ -84,6 +84,48 @@ bool psre_m009_export_step(uint32_t byte_budget, uint32_t *done, uint32_t *total
                            bool *complete);
 void psre_m009_export_cancel(void);
 void psre_m009_queue_clear(void);
+
+/* ---- Generic read-only node API (used by the M073 malware scanner) -------------------------------------
+ * Works on the mounted volume, FAT32 or NTFS, by node reference instead of path, so deep trees and long
+ * names are not limited by PSRE_FS_MAX_PATH. A reference is a FAT32 first cluster or an NTFS MFT record.
+ * The node callback must not call back into the file system; copy what you need and return. */
+typedef struct {
+    char name[PSRE_FS_NAME_MAX];
+    uint64_t size;       /* bytes (0 for directories) */
+    uint64_t ref;        /* FAT32 first cluster / NTFS MFT record number */
+    uint32_t attributes; /* FAT/Windows attribute bits: 0x02 hidden, 0x04 system, 0x10 directory */
+    bool directory;
+    bool name_truncated;
+} psre_fs_node_t;
+
+typedef bool (*psre_fs_node_cb)(void *ctx, const psre_fs_node_t *node); /* return false to stop */
+
+typedef struct {
+    bool open;
+    uint8_t fs;          /* PSRE_VOLUME_FAT32 / PSRE_VOLUME_NTFS */
+    uint32_t generation; /* psre_fs_mount_generation() when opened */
+    uint64_t ref, size, pos;
+    uint32_t cluster;       /* FAT32: cluster that holds byte pos (rounded down) */
+    uint64_t cluster_index; /* FAT32: index of that cluster in the chain */
+} psre_fs_file_t;
+
+/* Changes every time a volume is mounted or the mount is dropped. */
+uint32_t psre_fs_mount_generation(void);
+/* PSRE_VOLUME_FAT32, PSRE_VOLUME_NTFS or 0. */
+uint8_t psre_fs_mounted_type(void);
+/* Drive letter of the mounted volume as shown in This PC ('C'...), or 0. */
+char psre_fs_mounted_letter(void);
+/* Reference of the root directory of the mounted volume. */
+uint64_t psre_fs_root_ref(void);
+/* Calls cb for every entry of directory dir_ref ("." and ".." and volume labels skipped). */
+bool psre_fs_list_ref(uint64_t dir_ref, psre_fs_node_cb cb, void *ctx);
+/* Opens a file node for reading; size is the node's size from psre_fs_list_ref. */
+bool psre_fs_open_ref(uint64_t ref, uint64_t size, psre_fs_file_t *file);
+/* Moves the read position (backwards is allowed; FAT32 then walks the chain from the start again). */
+bool psre_fs_seek(psre_fs_file_t *file, uint64_t pos);
+/* Reads up to length bytes at the current position; *got is 0 at the end of the file. */
+bool psre_fs_read(psre_fs_file_t *file, void *buffer, uint32_t length, uint32_t *got);
+
 void psre_m006_initialize(void);
 /* Execute one CLI command line; output is written via serial_write (tap with serial_set_sink). */
 void psre_m006_execute(const char *line);

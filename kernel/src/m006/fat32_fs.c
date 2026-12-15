@@ -1,6 +1,7 @@
 #include <psre/m006/fs.h>
 #include <psre/m005/storage.h>
 #include <psre/m047/block.h>
+#include <psre/m070/ahci.h>
 #include <psre/m071/ntfs.h>
 #include <psre/m071/volumes.h>
 #include <psre/serial.h>
@@ -104,6 +105,50 @@ static bool read_rel(uint64_t rel, uint8_t *buf) {
         }
     }
     return true;
+}
+
+/* Reads count consecutive volume-relative sectors into buf (multi-sector commands where the disk allows). */
+static bool read_rel_multi(uint64_t rel, uint32_t count, uint8_t *buf) {
+    if (!is_mounted || rel >= mounted.total_sectors || count > mounted.total_sectors - rel ||
+        mounted.partition_lba > UINT64_MAX - rel) {
+        set_error(FSERR_CLUSTER_LBA, mounted.partition_lba, 0);
+        return false;
+    }
+    uint64_t absolute = mounted.partition_lba + rel;
+    if (mounted_usb) {
+        if (!psre_m047_read_sectors(absolute, count, buf)) {
+            set_error(FSERR_DATA_READ, absolute, 0);
+            return false;
+        }
+        return true;
+    }
+    const psre_ata_device_t *ds = psre_storage_get_devices();
+    const psre_ata_device_t *d = &ds[mounted.device_index];
+    if (mounted.device_index < PSRE_STORAGE_MAX_DEVICES && d->transport == PSRE_STORAGE_TRANSPORT_AHCI &&
+        absolute + count <= d->sectors) {
+        for (uint32_t done = 0; done < count;) {
+            uint32_t n =
+                count - done > PSRE_AHCI_MAX_READ_SECTORS ? PSRE_AHCI_MAX_READ_SECTORS : count - done;
+            if (!psre_ahci_read_sectors(d->backend_index, absolute + done, n,
+                                        buf + (uint64_t)done * SECTOR_SIZE)) {
+                set_error(FSERR_DATA_READ, absolute + done, 0);
+                return false;
+            }
+            done += n;
+        }
+        return true;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!read_rel(rel + i, buf + (uint64_t)i * SECTOR_SIZE)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool ntfs_bulk_reader(void *ctx, uint64_t rel_sector, uint32_t count, uint8_t *buffer) {
+    (void)ctx;
+    return read_rel_multi(rel_sector, count, buffer);
 }
 
 static bool cluster_lba(uint32_t cluster, uint64_t *lba) {
@@ -231,8 +276,11 @@ static void report_error(void) {
     }
 }
 
+static uint32_t mount_generation; /* bumped on every mount change (psre_fs_mount_generation) */
+
 static void reset_mount_state(void) {
     psre_fat32_volume_t empty = {0};
+    ++mount_generation;
     mounted = empty;
     is_mounted = false;
     mounted_usb = false;
@@ -307,6 +355,7 @@ static bool mount_ntfs(const psre_volume_t *v) {
     mounted_usb = v->usb;
     is_mounted = true; /* read_rel() needs this while the engine reads the boot sector and $MFT */
     fs_type = PSRE_VOLUME_NTFS;
+    psre_ntfs_set_bulk_reader(ntfs_bulk_reader);
     if (!psre_ntfs_mount(ntfs_sector_reader, 0, v->sectors)) {
         is_mounted = false;
         fs_type = 0;
@@ -2303,4 +2352,240 @@ bool psre_m009_export_step(uint32_t budget, uint32_t *done, uint32_t *total, uin
 void psre_m009_export_cancel(void) {
     m009_x_active = false;
     m009_x_file = m009_x_offset = 0;
+}
+
+/* ---- Generic read-only node API (M073 malware scanner) ------------------------------------------------ */
+
+uint32_t psre_fs_mount_generation(void) {
+    return mount_generation;
+}
+
+uint8_t psre_fs_mounted_type(void) {
+    return is_mounted ? fs_type : 0u;
+}
+
+char psre_fs_mounted_letter(void) {
+    if (!is_mounted) {
+        return 0;
+    }
+    char letter = 'C';
+    for (uint32_t i = 0; i < ui_volume_count; ++i) {
+        const psre_volume_t *v = &ui_volumes[i];
+        char this_letter = (v->efi_system || v->recovery || letter > 'Z') ? 0 : letter++;
+        if (is_mounted_volume(v)) {
+            return this_letter;
+        }
+    }
+    return 0;
+}
+
+uint64_t psre_fs_root_ref(void) {
+    if (!is_mounted) {
+        return 0;
+    }
+    return fs_type == PSRE_VOLUME_NTFS ? PSRE_NTFS_ROOT_REF : mounted.root_cluster;
+}
+
+typedef struct {
+    psre_fs_node_cb cb;
+    void *ctx;
+    bool stopped;
+} node_walk_t;
+
+static bool ntfs_node_cb(void *ctx, const psre_ntfs_entry_t *e) {
+    node_walk_t *w = (node_walk_t *)ctx;
+    psre_fs_node_t n;
+    size_t i = 0;
+    for (; e->name[i] && i < sizeof(n.name) - 1u; ++i) {
+        n.name[i] = e->name[i];
+    }
+    n.name[i] = 0;
+    n.size = e->directory ? 0u : e->size;
+    n.ref = e->ref;
+    n.attributes = e->attributes;
+    n.directory = e->directory;
+    n.name_truncated = e->name_truncated;
+    if (!w->cb(w->ctx, &n)) {
+        w->stopped = true;
+        return false;
+    }
+    return true;
+}
+
+bool psre_fs_list_ref(uint64_t dir_ref, psre_fs_node_cb cb, void *ctx) {
+    if (!is_mounted || !cb) {
+        return false;
+    }
+    last_error = FSERR_NONE;
+    if (fs_type == PSRE_VOLUME_NTFS) {
+        node_walk_t w = {cb, ctx, false};
+        return psre_ntfs_read_dir(dir_ref, ntfs_node_cb, &w, 0);
+    }
+    if (dir_ref > 0xFFFFFFFFull) {
+        return false;
+    }
+    uint32_t c = (uint32_t)dir_ref;
+    uint64_t max_steps = (uint64_t)max_data_cluster + 1u;
+    for (uint64_t guard = 0; guard < max_steps; ++guard) {
+        uint64_t first;
+        if (!cluster_lba(c, &first)) {
+            return false;
+        }
+        for (uint32_t sec = 0; sec < mounted.sectors_per_cluster; ++sec) {
+            if (!read_rel(first + sec, cluster_sector)) {
+                return false;
+            }
+            for (unsigned off = 0; off < SECTOR_SIZE; off += 32) {
+                const uint8_t *e = &cluster_sector[off];
+                if (e[0] == 0x00) {
+                    return true;
+                }
+                if (e[0] == 0xE5 || e[11] == ATTR_LFN || (e[11] & ATTR_VOLUME_ID) || e[0] == '.') {
+                    continue;
+                }
+                psre_fs_node_t n;
+                format_short_name(e, n.name);
+                n.directory = (e[11] & ATTR_DIRECTORY) != 0;
+                n.size = n.directory ? 0u : rd32(&e[28]);
+                n.ref = ((uint32_t)rd16(&e[20]) << 16) | rd16(&e[26]);
+                n.attributes = e[11];
+                n.name_truncated = false;
+                if (!cb(ctx, &n)) {
+                    return true;
+                }
+            }
+        }
+        uint32_t next = 0;
+        int rc = get_next_cluster(c, &next);
+        if (rc == 0) {
+            return true;
+        }
+        if (rc < 0) {
+            return false;
+        }
+        c = next;
+    }
+    set_error(FSERR_CHAIN_LOOP, 0, c);
+    return false;
+}
+
+bool psre_fs_open_ref(uint64_t ref, uint64_t size, psre_fs_file_t *file) {
+    if (!file || !is_mounted) {
+        return false;
+    }
+    psre_fs_file_t f = {0};
+    f.fs = fs_type;
+    f.generation = mount_generation;
+    f.ref = ref;
+    f.size = size;
+    if (fs_type == PSRE_VOLUME_FAT32) {
+        if (size > 0xFFFFFFFFull || ref > 0xFFFFFFFFull) {
+            return false;
+        }
+        if (size && (ref < 2u || ref > max_data_cluster)) {
+            set_error(FSERR_CLUSTER_RANGE, 0, (uint32_t)ref);
+            return false;
+        }
+        f.cluster = (uint32_t)ref;
+    }
+    f.open = true;
+    *file = f;
+    return true;
+}
+
+bool psre_fs_seek(psre_fs_file_t *file, uint64_t pos) {
+    if (!file || !file->open || file->generation != mount_generation) {
+        return false;
+    }
+    if (pos > file->size) {
+        pos = file->size;
+    }
+    if (file->fs == PSRE_VOLUME_FAT32) {
+        uint64_t cluster_bytes = (uint64_t)mounted.sectors_per_cluster * SECTOR_SIZE;
+        uint64_t want = pos / cluster_bytes;
+        if (want < file->cluster_index) { /* FAT chains only go forward: restart from the first cluster */
+            file->cluster = (uint32_t)file->ref;
+            file->cluster_index = 0;
+        }
+        while (file->cluster_index < want) {
+            uint32_t next = 0;
+            if (get_next_cluster(file->cluster, &next) != 1) {
+                return false;
+            }
+            file->cluster = next;
+            ++file->cluster_index;
+        }
+    }
+    file->pos = pos;
+    return true;
+}
+
+bool psre_fs_read(psre_fs_file_t *file, void *buffer, uint32_t length, uint32_t *got) {
+    if (!file || !buffer || !got || !file->open || file->generation != mount_generation || !is_mounted) {
+        return false;
+    }
+    *got = 0;
+    if (file->pos >= file->size || !length) {
+        return true;
+    }
+    uint64_t left = file->size - file->pos;
+    if (length > left) {
+        length = (uint32_t)left;
+    }
+    uint8_t *out = (uint8_t *)buffer;
+    if (file->fs == PSRE_VOLUME_NTFS) {
+        uint32_t n = 0;
+        if (!psre_ntfs_read_file(file->ref, file->pos, out, length, &n)) {
+            return false;
+        }
+        file->pos += n;
+        *got = n;
+        return true;
+    }
+    uint64_t cluster_bytes = (uint64_t)mounted.sectors_per_cluster * SECTOR_SIZE;
+    uint32_t done = 0;
+    while (done < length) {
+        uint64_t want = file->pos / cluster_bytes;
+        while (file->cluster_index < want) {
+            uint32_t next = 0;
+            if (get_next_cluster(file->cluster, &next) != 1) {
+                return false;
+            }
+            file->cluster = next;
+            ++file->cluster_index;
+        }
+        uint64_t first;
+        if (!cluster_lba(file->cluster, &first)) {
+            return false;
+        }
+        uint64_t in_cluster = file->pos % cluster_bytes;
+        uint64_t sector = in_cluster / SECTOR_SIZE;
+        uint32_t in_sector = (uint32_t)(in_cluster % SECTOR_SIZE);
+        if (in_sector == 0u && length - done >= SECTOR_SIZE) {
+            uint32_t sectors = (uint32_t)(mounted.sectors_per_cluster - sector);
+            if (sectors > (length - done) / SECTOR_SIZE) {
+                sectors = (length - done) / SECTOR_SIZE;
+            }
+            if (!read_rel_multi(first + sector, sectors, out + done)) {
+                return false;
+            }
+            done += sectors * SECTOR_SIZE;
+            file->pos += sectors * SECTOR_SIZE;
+            continue;
+        }
+        if (!read_rel(first + sector, io_sector)) {
+            return false;
+        }
+        uint32_t take = SECTOR_SIZE - in_sector;
+        if (take > length - done) {
+            take = length - done;
+        }
+        for (uint32_t i = 0; i < take; ++i) {
+            out[done + i] = io_sector[in_sector + i];
+        }
+        done += take;
+        file->pos += take;
+    }
+    *got = done;
+    return true;
 }

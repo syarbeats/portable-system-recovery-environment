@@ -78,6 +78,12 @@ typedef struct {
 /* ---- state
  * ------------------------------------------------------------------------------------------------- */
 static psre_ntfs_read_fn reader;
+static psre_ntfs_bulk_read_fn bulk_reader;
+
+void psre_ntfs_set_bulk_reader(psre_ntfs_bulk_read_fn fn) {
+    bulk_reader = fn;
+}
+
 static void *reader_ctx;
 static uint64_t volume_limit; /* sectors that may be read */
 static psre_ntfs_volume_t vol;
@@ -215,6 +221,22 @@ static bool read_volume_bytes(uint64_t byte_offset, uint8_t *dst, uint32_t lengt
         uint32_t within = (uint32_t)(byte_offset % SECTOR_SIZE);
         if (sector >= volume_limit) {
             return fail("read beyond the end of the NTFS volume");
+        }
+        if (bulk_reader && within == 0u && length >= SECTOR_SIZE) {
+            uint64_t count = length / SECTOR_SIZE;
+            if (count > 64u) {
+                count = 64u;
+            }
+            if (count > volume_limit - sector) {
+                count = volume_limit - sector;
+            }
+            if (!bulk_reader(reader_ctx, sector, (uint32_t)count, dst)) {
+                return fail("disk read error");
+            }
+            dst += count * SECTOR_SIZE;
+            byte_offset += count * SECTOR_SIZE;
+            length -= (uint32_t)(count * SECTOR_SIZE);
+            continue;
         }
         if (!reader(reader_ctx, sector, sector_buf)) {
             return fail("disk read error");

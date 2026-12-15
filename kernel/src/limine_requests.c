@@ -32,6 +32,11 @@ __attribute__((
     section(".limine_requests"))) volatile struct limine_executable_cmdline_request psre_cmdline_request = {
     .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID, .revision = 0, .response = 0};
 
+/* Signature files for the M073 malware scanner (module_path: lines in limine.conf). */
+__attribute__((used, aligned(8),
+               section(".limine_requests"))) volatile struct limine_module_request psre_module_request = {
+    .id = LIMINE_MODULE_REQUEST_ID, .revision = 0, .response = 0};
+
 /* Limine framebuffer request ID from the protocol ABI; revision 0. */
 __attribute__((
     used, aligned(8),
