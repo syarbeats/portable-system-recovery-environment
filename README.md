@@ -6,6 +6,8 @@ PSRE is a freestanding, x86_64 recovery operating environment that provides read
 
 <img width="1047" height="855" alt="image" src="https://github.com/user-attachments/assets/4cce5343-5ee6-4570-a92d-1ee6009f6b0d" />
 
+<img width="1257" height="896" alt="image" src="https://github.com/user-attachments/assets/6a2e6e5d-9cd3-4ede-80e7-01ae919caea8" />
+
 
 ## Build
 
@@ -84,7 +86,11 @@ ls
 cat README.TXT
 ```
 
-PSRE also detects FAT32 and NTFS volumes during boot through storage initialization. In the graphical desktop, mount a volume using Recovery Manager -> Mount Volume, then browse it through File Explorer.
+PSRE also detects FAT32 and NTFS volumes during boot through storage initialization. In the graphical desktop, open File Explorer (PSRE menu -> File Explorer) and double-click a drive under This PC; it is mounted read-only and opened.
+
+### File Explorer
+
+The File Explorer works like the Windows File Explorer: Back/Forward/Up/Refresh, a breadcrumb address bar (click a segment, or click the empty part to type a path such as `C:\Users\Public`), a search box that filters the current folder, a navigation pane with This PC, the drives and the recovery queue, and a details list (Name, Type, Size) that sorts when you click a column header. Double-click opens a folder or drive, right-click opens a context menu, and the keyboard works as in Windows (arrows, Enter, Backspace, Alt+Left/Right, F5, Ctrl+L, Ctrl+F). The command bar's Recover (copy to RAM) and Add to queue work on files up to 128 KB; nothing is ever written to the source disk. See docs/M042_ARCHITECTURE.md.
 
 ### NTFS (Windows) disks
 

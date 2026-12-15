@@ -288,10 +288,23 @@ void psre_m009_export_cancel(void) {
 
 bool psre_m007_read_dir(const char *path, psre_m007_dir_entry_t *e, uint32_t cap, uint32_t *count,
                         uint32_t *total) {
-    (void)path;
     static const char *names[] = {"EFI",         "BOOT",         "DOCS",       "KERNEL.BIN", "README.TXT",
                                   "LOG_M056.MD", "PHOTO001.JPG", "NOTES.TXT",  "BACKUP.ZIP", "CONFIG.SYS",
                                   "SETUP.EXE",   "DATA.CSV",     "REPORT.PDF", "TODO.TXT"};
+    if (!fat_mounted) {
+        return false;
+    }
+    if (strcmp(path, "/DOCS") == 0) {
+        *count = *total = cap ? 1u : 0u;
+        memset(&e[0], 0, sizeof(e[0]));
+        strncpy(e[0].name, "Quarterly Report 2026.docx", sizeof(e[0].name) - 1);
+        e[0].size = 45000;
+        e[0].attributes = 0x20;
+        return true;
+    }
+    if (strcmp(path, "/") != 0) {
+        return false;
+    }
     uint32_t n = sizeof(names) / sizeof(names[0]);
     *count = n < cap ? n : cap;
     *total = n;
@@ -302,6 +315,22 @@ bool psre_m007_read_dir(const char *path, psre_m007_dir_entry_t *e, uint32_t cap
         e[i].attributes = (i < 3) ? 0x10u : 0x20u;
     }
     return true;
+}
+
+uint32_t psre_fs_scan_volumes(psre_fs_volume_info_t *out, uint32_t cap) {
+    static const psre_fs_volume_info_t v[2] = {
+        {.fs = 2, .letter = 'C', .sectors = 250000000ull, .label = "Windows"},
+        {.fs = 1, .letter = 'D', .sectors = 64000000ull, .label = "USB"}};
+    for (uint32_t i = 0; i < 2 && i < cap; ++i) {
+        out[i] = v[i];
+        out[i].mounted = fat_mounted && i == 0;
+    }
+    return 2;
+}
+
+bool psre_fs_mount_scanned(uint32_t index) {
+    fat_mounted = index == 0;
+    return fat_mounted;
 }
 
 bool psre_m009_queue_get_entry(uint32_t i, psre_m009_queue_entry_t *out) {
@@ -331,44 +360,62 @@ static void click_at(int x, int y) {
         }                                                             \
     } while (0)
 
-typedef struct {
-    int32_t x, y, w, h;
-} rect_t;
-
-static bool disjoint(rect_t a, rect_t b) {
-    return a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+static bool inside(const psre_m042_rect_t *r, int32_t cw, int32_t ch) {
+    return r->w >= 0 && r->h >= 0 && r->x >= 0 && r->y >= 0 && r->x + r->w <= cw && r->y + r->h <= ch;
 }
 
-/* Collect the 13 widgets (ids 0..12) and the table + progress control, then check they are all inside the
-   client area and do not overlap each other. */
-static bool layout_ok(const psre_m042_status_t *ex, rect_t r[15], int32_t *cw, int32_t *ch) {
-    if (!psre_m038_get_client_size(ex->container, cw, ch)) {
-        return false;
-    }
-    for (unsigned id = 0; id < 13u; ++id) {
-        if (!psre_m038_get_widget_geometry(ex->container, (psre_m038_widget_id_t)id, &r[id].x, &r[id].y,
-                                           &r[id].w, &r[id].h)) {
+static bool disjoint(const psre_m042_rect_t *a, const psre_m042_rect_t *b) {
+    return !a->w || !b->w || a->x + a->w <= b->x || b->x + b->w <= a->x || a->y + a->h <= b->y ||
+           b->y + b->h <= a->y;
+}
+
+/* The explorer's regions are inside the client area and do not overlap each other. */
+static bool layout_ok(const psre_m042_layout_t *L, int32_t cw, int32_t ch) {
+    const psre_m042_rect_t *parts[] = {&L->back,   &L->forward, &L->up,   &L->refresh, &L->address,
+                                       &L->search, &L->nav,     &L->list, &L->status};
+    unsigned n = sizeof parts / sizeof parts[0];
+    for (unsigned i = 0; i < n; ++i) {
+        if (!inside(parts[i], cw, ch)) {
             return false;
         }
-    }
-    if (!psre_m040_get_geometry(ex->table, &r[13].x, &r[13].y, &r[13].w, &r[13].h)) {
-        return false;
-    }
-    if (!psre_m040_get_geometry(ex->progress, &r[14].x, &r[14].y, &r[14].w, &r[14].h)) {
-        return false;
-    }
-    for (unsigned i = 0; i < 15u; ++i) {
-        if (r[i].w <= 0 || r[i].h <= 0 || r[i].x < 0 || r[i].y < 0 || r[i].x + r[i].w > *cw ||
-            r[i].y + r[i].h > *ch) {
-            return false;
-        }
-        for (unsigned j = i + 1u; j < 15u; ++j) {
-            if (!disjoint(r[i], r[j])) {
+        for (unsigned j = i + 1; j < n; ++j) {
+            if (!disjoint(parts[i], parts[j])) {
                 return false;
             }
         }
     }
-    return true;
+    for (unsigned i = 0; i < PSRE_M042_COMMANDS; ++i) {
+        if (L->commands[i].x + L->commands[i].w > cw - 4) {
+            break; /* commands that do not fit are not shown */
+        }
+        if (!inside(&L->commands[i], cw, ch) || L->commands[i].y < L->toolbar.h ||
+            L->commands[i].y + L->commands[i].h > L->nav.y) {
+            return false;
+        }
+    }
+    return L->visible_rows >= 3u;
+}
+
+/* PSRE_DUMP_DIR=dir: save the screen as dir/explorer-WxH-name.ppm for a visual check. */
+static void dump(uint8_t *vram, int W, int H, const char *name) {
+    const char *dir = getenv("PSRE_DUMP_DIR");
+    if (!dir) {
+        return;
+    }
+    psre_m067_hide(); /* no USB in the test: the diagnostics panel would cover the screenshot */
+    (void)psre_m035_render();
+    char path[512];
+    snprintf(path, sizeof path, "%s/explorer-%dx%d-%s.ppm", dir, W, H, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return;
+    }
+    fprintf(f, "P6 %d %d 255\n", W, H);
+    for (int i = 0; i < W * H; ++i) {
+        uint8_t px[3] = {vram[i * 4 + 2], vram[i * 4 + 1], vram[i * 4]};
+        fwrite(px, 1, 3, f);
+    }
+    fclose(f);
 }
 
 int main(int argc, char **argv) {
@@ -418,58 +465,59 @@ int main(int argc, char **argv) {
     CHECK(psre_m038_get_container(ex->container, &ci) && ci.used);
     psre_m034_window_info_t wi;
     CHECK(psre_m034_get_window(ci.window, &wi));
-    /* window body text is painted UNDER the widgets and shows through their transparent backgrounds */
+    /* the explorer paints its whole client area itself: no window body text underneath */
     CHECK(wi.text[0] == 0);
-    /* sized for this screen: inside it, above the taskbar, ~55% of the width (560..960px) */
+    /* sized for this screen: inside it, above the taskbar, ~80% of the width (640..1180 px) */
     CHECK(wi.x >= 0 && wi.y >= 0 && wi.x + wi.width <= W && wi.y + wi.height <= H - 30);
-    int32_t want_w = W * 55 / 100;
-    if (want_w < 560) {
-        want_w = 560;
-    }
-    if (want_w > 960) {
-        want_w = 960;
-    }
+    int32_t want_w = W * 80 / 100;
+    want_w = want_w < 640 ? 640 : want_w > 1180 ? 1180 : want_w;
     if (want_w > W - 40) {
         want_w = W - 40;
     }
     CHECK(wi.width == want_w);
-    /* taller screens show more table rows (6/8/10/12) */
-    int want_rows = H >= 900 ? 12 : H >= 720 ? 10 : H >= 600 ? 8 : 6;
-    CHECK(ex->page_rows == (uint8_t)want_rows);
-    printf("  %dx%d -> File Explorer window %dx%d, %u table rows\n", W, H, wi.width, wi.height,
-           (unsigned)ex->page_rows);
-
-    rect_t rc[15];
+    psre_m042_layout_t L;
     int32_t cw, chh;
-    CHECK(layout_ok(ex, rc, &cw, &chh));
-    /* captions keep padding: 8x8 text is 9px per char minus 1; require 6px each side */
-    static const char *names[10] = {"Up",   "Refresh", "Prev",  "Next",   "Queue",
-                                    "Open", "Stage",   "Add Q", "Export", "ClearQ"};
-    for (unsigned i = 0; i < 10u; ++i) {
-        int tw = (int)strlen(names[i]) * 9 - 1;
-        CHECK(rc[3 + i].w >= tw + 12);
-    }
-    /* status line: the whole message, on a label two lines tall */
-    CHECK(rc[2].h >= 2 * (int)psre_m033_ui_line_height());
-    char msg[128];
-    CHECK(psre_m038_get_text(ex->container, 2, msg, sizeof(msg)));
+    CHECK(psre_m042_get_layout(&L) && psre_m038_get_client_size(ex->container, &cw, &chh));
+    CHECK(layout_ok(&L, cw, chh));
+    printf("  %dx%d -> File Explorer window %dx%d, %u rows, nav %s, labels %s\n", W, H, wi.width, wi.height,
+           (unsigned)L.visible_rows, L.nav.w ? "yes" : "no", L.command_labels ? "yes" : "no");
+    CHECK(psre_m035_render());
+    const int ox = wi.x + 2, oy = wi.y + 24;
     if (fat_mounted) {
-        CHECK(strcmp(msg, "Directory loaded: 14 entries cached / 14 total") ==
-              0); /* was cut after "Directory loaded:" */
-        CHECK(ex->directory_count == 14u);
-        /* paging by page_rows: Next (button 3 = widget 6), then Prev (button 2 = widget 5) */
-        CHECK(ex->page == 0u);
-        click_at(wi.x + 2 + rc[6].x + rc[6].w / 2, wi.y + 24 + rc[6].y + rc[6].h / 2);
-        CHECK(ex->page == 1u);
-        click_at(wi.x + 2 + rc[5].x + rc[5].w / 2, wi.y + 24 + rc[5].y + rc[5].h / 2);
-        CHECK(ex->page == 0u);
+        /* the mounted drive opens at its root: folders first (BOOT, DOCS, EFI), then the files */
+        CHECK(ex->view == PSRE_M042_FILES && ex->item_count == 14u &&
+              strcmp(ex->status_text, "14 items") == 0);
+        psre_m042_item_t it;
+        CHECK(psre_m042_get_item(0, &it) && strcmp(it.name, "BOOT") == 0 && it.directory);
+        CHECK(psre_m042_get_item(1, &it) && strcmp(it.name, "DOCS") == 0);
+        dump(vram, W, H, "root");
+        /* a real double-click through the input stack (the stub clock never advances) opens DOCS */
+        int row1 = oy + L.rows.y + L.row_height + L.row_height / 2;
+        click_at(ox + L.list.x + 60, row1);
+        CHECK(ex->selected_valid && ex->selected_index == 1u);
+        click_at(ox + L.list.x + 60, row1);
+        CHECK(strcmp(ex->path, "/DOCS") == 0 && ex->item_count == 1u);
+        click_at(ox + L.list.x + 60, oy + L.rows.y + L.row_height / 2);
+        CHECK(ex->selected_valid && psre_m042_command_enabled(PSRE_M042_CMD_QUEUE_ADD));
+        CHECK(psre_m035_render());
+        dump(vram, W, H, "docs");
+        /* Back in the toolbar returns to the root */
+        click_at(ox + L.back.x + L.back.w / 2, oy + L.back.y + L.back.h / 2);
+        /* only one window: the click on Back must not also hit the desktop icon underneath it */
+        CHECK(psre_m034_get_status()->window_count == 1u);
+        CHECK(strcmp(ex->path, "/") == 0);
     } else {
-        CHECK(strncmp(msg, "Volume not mounted", 18) == 0);
-        CHECK(ex->directory_count == 0u);
+        /* nothing mounted: "This PC" lists the drives; a double-click on a drive opens it */
+        CHECK(ex->view == PSRE_M042_THIS_PC && ex->item_count == 2u);
+        CHECK(psre_m035_render());
+        dump(vram, W, H, "this-pc");
+        int tx = ox + L.list.x + 40, ty = oy + L.list.y + 14 + 22 + 10;
+        click_at(tx, ty);
+        click_at(tx, ty);
+        CHECK(fat_mounted && ex->view == PSRE_M042_FILES && ex->item_count == 14u);
     }
 
-    /* resizing the window and calling relayout re-flows everything: still inside, still no overlap, page
-     * valid */
+    /* resizing the window keeps every region inside and separate, and the explorer still paints */
     const int32_t sizes[4][2] = {{W - 60, H - 120}, {620, 360}, {560, 330}, {W - 40, H - 60}};
     for (unsigned k = 0; k < 4u; ++k) {
         int32_t nw = sizes[k][0] < W ? sizes[k][0] : W, nh = sizes[k][1] < H - 30 ? sizes[k][1] : H - 30;
@@ -480,10 +528,10 @@ int main(int argc, char **argv) {
             nh = 330;
         }
         CHECK(psre_m034_set_size(ci.window, nw, nh));
-        CHECK(psre_m042_relayout());
-        CHECK(layout_ok(ex, rc, &cw, &chh));
-        CHECK(ex->page_rows >= 1u && ex->page_rows <= PSRE_M042_MAX_PAGE_ROWS);
-        CHECK(ex->page * ex->page_rows < (fat_mounted ? 14u : 1u));
+        CHECK(psre_m042_relayout() && psre_m042_get_layout(&L));
+        CHECK(psre_m038_get_client_size(ex->container, &cw, &chh) && layout_ok(&L, cw, chh));
+        CHECK(psre_m035_render());
+        CHECK(ex->scroll + ex->visible_rows >= ex->item_count || ex->visible_rows == L.visible_rows);
     }
 
     printf("M042 GUI launch %dx%d: PASS (File Explorer opens from the PSRE menu)\n", W, H);

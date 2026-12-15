@@ -1,4 +1,25 @@
 
+## Build 4.9.32 — File Explorer in the style of Windows Explorer
+The File Explorer was a grid of text buttons ("Up", "Prev", "Next", "Stage", "Add Q", "ClearQ"), a path textbox, a
+"Select highlighted file" checkbox and a 12-row table paged with Prev/Next, limited to 64 entries per folder.
+- M042 rewritten as a custom-drawn window modelled on the Windows 11 File Explorer (details view): toolbar with
+  Back/Forward/Up/Refresh, breadcrumb address bar (clickable segments; typed paths incl. `C:\path`), search box,
+  command bar (Open, Recover, Add to queue, Export, Clear queue, Properties; greyed when not applicable, e.g. files
+  over the 128 KB RAM limit), navigation pane (This PC, drives by letter, Recovery queue (n)), "This PC" drive tiles,
+  details list with folder/file icons, Windows type names and KB sizes, folders first, sortable columns, hover and
+  selection highlights, scroll bar and mouse wheel, double-click, right-click context menu, keyboard navigation
+  (arrows, Enter, Backspace/Alt+Up, Alt+Left/Right, F5, Ctrl+L/F4, Ctrl+F/F3, type-ahead) and a status bar with
+  item counts and recovery-queue usage. Opens on the mounted drive, otherwise on This PC; double-clicking a drive
+  mounts it. Up to 4,096 entries per folder (merge sort); larger folders say "first 4,096 of N".
+- M006: `psre_fs_scan_volumes()` / `psre_fs_mount_scanned()` give the GUI the drive list with Windows-style letters,
+  FAT32 labels (and the mounted NTFS label), ESP/Recovery flags and the mounted state.
+- M035: the shell paints the explorer per window (back to front). Fixed: desktop icons reacted to clicks on a window
+  covering them (on 640x480 the explorer's Back button also launched the Recovery Manager).
+- Tests: m042 unit test rewritten for the new explorer (navigation, history, sorting, search, commands and limits,
+  context menu, keyboard, address parsing, 5,000-file folder, focus and closed-window handling; every drawing call is
+  checked to stay inside the window). The GUI launch test opens it from the real Start menu at 11 screen sizes,
+  double-clicks through the real input stack and can save screenshots (`PSRE_DUMP_DIR`). All 41 suites pass.
+
 ## Build 4.9.31 — GUI fix: windows showing another window's controls
 Reported: after using the File Explorer, Settings, System Information, USB Device Manager and Recovery Manager
 showed the File Explorer's file table and "Queue RAM" bar on top of their own content (their buttons hidden).

@@ -4,8 +4,8 @@
    matching CHANGELOG_<version>.md. */
 #define PSRE_VERSION_MAJOR  4
 #define PSRE_VERSION_MINOR  9
-#define PSRE_VERSION_PATCH  31
-#define PSRE_VERSION_STRING "4.9.31"
-#define PSRE_VERSION_TAG    "GUI window drawing fix"
+#define PSRE_VERSION_PATCH  32
+#define PSRE_VERSION_STRING "4.9.32"
+#define PSRE_VERSION_TAG    "Windows-style File Explorer"
 #define PSRE_BUILD_RANGE    "M001-M058"
 #endif
