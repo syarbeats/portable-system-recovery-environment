@@ -709,6 +709,20 @@ static bool sb_button(int32_t x, int32_t y, bool up, bool active) {
     return ok;
 }
 
+/* True while painting back-to-front: windows in front are drawn afterwards, so being covered is fine. */
+static bool painting_in_stacking_order;
+
+bool psre_m061_render_window(psre_m034_window_id_t window) {
+    psre_m036_app_info_t ai;
+    if (!T.open || !psre_m036_get_app(T.app, &ai) || ai.window != window) {
+        return true;
+    }
+    painting_in_stacking_order = true;
+    bool ok = psre_m061_render();
+    painting_in_stacking_order = false;
+    return ok;
+}
+
 bool psre_m061_render(void) {
     if (!T.open) {
         return true;
@@ -725,7 +739,7 @@ bool psre_m061_render(void) {
     if (!psre_m034_get_window(ai.window, &wi) || !wi.visible) {
         return true;
     }
-    if (!wi.focused && covered_by_other(&wi)) {
+    if (!wi.focused && !painting_in_stacking_order && covered_by_other(&wi)) {
         return true; /* let M034 show its plain body */
     }
     (void)focused;

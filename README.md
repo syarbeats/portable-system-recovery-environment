@@ -20,7 +20,7 @@ make test-m058
 
 ## Creating a Virtual Disk
 
-PSRE supports SATA disks (AHCI controllers, as found on modern PCs) and legacy IDE ATA PIO disks containing a FAT32 volume. Disk access is read-only. Use a raw disk image: the Makefile attaches it with format=raw,if=ide (IDE), or on an AHCI controller with QEMU_SATA_DISK (SATA). The volume can be placed directly at LBA 0 (superfloppy) or within an MBR FAT32 partition; on SATA, disks and partitions beyond 128 GiB are supported.
+PSRE supports SATA disks (AHCI controllers, as found on modern PCs) and legacy IDE ATA PIO disks containing FAT32 or NTFS volumes. Disk access is read-only. Use a raw disk image: the Makefile attaches it with format=raw,if=ide (IDE), or on an AHCI controller with QEMU_SATA_DISK (SATA). A volume can be placed directly at LBA 0 (no partition table), in an MBR primary or logical partition, or in a GPT partition; on SATA, disks and partitions beyond 128 GiB are supported.
 
 The following example creates a FAT32 virtual disk directly at LBA 0 on Linux:
 
@@ -84,15 +84,45 @@ ls
 cat README.TXT
 ```
 
-PSRE also detects FAT32 volumes during boot through storage initialization. In the graphical desktop, mount a volume using Recovery Manager -> Mount Volume, then browse it through File Explorer.
+PSRE also detects FAT32 and NTFS volumes during boot through storage initialization. In the graphical desktop, mount a volume using Recovery Manager -> Mount Volume, then browse it through File Explorer.
+
+### NTFS (Windows) disks
+
+PSRE reads NTFS volumes, for example a Windows system disk, without ever writing to them. To try it with a virtual GPT disk on Linux (`sudo apt install ntfs-3g fdisk`): format the NTFS volume as its own file, put a file on it, then copy it into partition 1 of a GPT disk image:
+
+```sh
+mkdir -p build
+truncate -s 254M build/ntfs-part.img
+mkntfs -q -F -f -L DATA build/ntfs-part.img
+sudo mkdir -p /mnt/ntfs && sudo ntfs-3g build/ntfs-part.img /mnt/ntfs
+echo "Hello from NTFS" | sudo tee "/mnt/ntfs/Long name.txt" > /dev/null
+sudo umount /mnt/ntfs
+truncate -s 256M build/ntfs-disk.img
+printf 'label: gpt\nstart=2048, size=520192, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n' | sfdisk -q build/ntfs-disk.img
+dd if=build/ntfs-part.img of=build/ntfs-disk.img bs=1M seek=1 conv=notrunc status=none
+make run QEMU_SATA_DISK=./build/ntfs-disk.img
+```
+
+Then, at the `PSRE:/#` prompt (or in the desktop terminal, Ctrl+Alt+T):
+
+```sh
+volumes             # list FAT32/NTFS volumes; the default is marked
+mount               # mount the largest data volume (not the EFI System or Windows Recovery partition)
+mount 2             # or mount volume 2 from the list
+ls
+cat Long name.txt   # long names and spaces work (DOS 8.3 aliases also work where Windows created them)
+info                # NTFS label, version, cluster size, clean/dirty state
+```
+
+NTFS notes: fragmented, sparse and NTFS-compressed (LZNT1) files are read; EFS-encrypted files and Windows CompactOS (WOF) compressed system files are reported as unsupported rather than read wrongly. Names are shown in ASCII, with `?` for other characters (type `?` to match them). A volume left "dirty" by Windows Fast Startup mounts with a warning. See docs/M071_NTFS.md.
 
 Compatibility notes:
 
     Ensure the image is in raw format; QCOW2 images are not supported by QEMU_DISK.
-    Use FAT32 with 512-byte sectors.
-    Filename support is primarily limited to the 8.3 format, such as README.TXT.
-    ATA PIO/IDE virtual disks are supported. AHCI and NVMe are not currently supported.
-    USB Mass Storage can also provide a FAT32 volume through the usb-mount command. This is separate from the IDE disk attached by QEMU_DISK.
+    Use FAT32 or NTFS with 512-byte sectors.
+    FAT32 file names are 8.3 names such as README.TXT; NTFS long names are supported.
+    ATA PIO/IDE and SATA (AHCI) disks are supported. NVMe is not currently supported.
+    USB Mass Storage can also provide a FAT32 or NTFS volume through the usb-mount command. This is separate from the IDE disk attached by QEMU_DISK.
 
 See the M006 test plan for mounting behavior and M007 troubleshooting if a volume cannot be found or read.
 M058

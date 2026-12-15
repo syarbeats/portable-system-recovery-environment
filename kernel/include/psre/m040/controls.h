@@ -49,6 +49,9 @@ bool psre_m040_get_table_selection(psre_m040_control_id_t id, uint8_t *row);
 bool psre_m040_set_modal(bool visible, const char *title, const char *message);
 bool psre_m040_handle_event(const psre_input_event_t *event);
 bool psre_m040_render(void);
+/* Renders only the controls of one window (back-to-front painting), and the modal dialog on its own. */
+bool psre_m040_render_window(psre_m034_window_id_t window);
+bool psre_m040_render_modal(void);
 bool psre_m040_render_container(psre_m038_container_id_t container);
 const psre_m040_status_t *psre_m040_get_status(void);
 void psre_m040_report(void);

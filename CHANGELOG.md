@@ -1,4 +1,51 @@
 
+## Build 4.9.31 — GUI fix: windows showing another window's controls
+Reported: after using the File Explorer, Settings, System Information, USB Device Manager and Recovery Manager
+showed the File Explorer's file table and "Queue RAM" bar on top of their own content (their buttons hidden).
+The fault predates 4.9.30 (reproduced on the build before NTFS support); two causes:
+- M040 controls (table, progress bar) were tied to a container *slot number*. Closing a window freed its
+  container but not its controls, and the next window reused the slot, so the old controls were drawn in it and
+  received its clicks. They also leaked: each File Explorer opening used two more of the 32 control slots.
+  Fix: M038 gives every container a unique `generation`; M040 records it and frees controls whose container is
+  gone (never drawn, never given input, slot reclaimed).
+- All window controls were painted in one pass after all windows, so a background window's buttons showed through
+  the window in front. Fix: M034 calls a new per-window painter right after each window, back to front; the shell
+  paints each window's M038 widgets, M040 controls and terminal text there. The overlay keeps only the taskbar,
+  Start menu, diagnostics and modal dialogs.
+- Tests: M040 checks that a closed window's controls are not drawn, take no input and free their slots; M034 checks
+  back-to-front painting (focused window last); M035 checks the shell uses the window painter. All 41 suites pass.
+- Verified in QEMU: File Explorer opened/closed then each app; Recovery Manager over Settings; File Explorer over
+  Recovery Manager and Terminal; File Explorer reopened six times; NTFS volume browsing unchanged.
+
+## Build 4.9.30 — NTFS read-only support
+Before: only FAT32 could be mounted (docs listed NTFS as out of scope), and only from a whole disk or an MBR primary
+partition. Windows system disks (NTFS on GPT, often behind an EFI System Partition) could not be read at all.
+- New M071 NTFS engine (`kernel/src/m071/ntfs.c`, `psre/m071/ntfs.h`). Read-only, no heap use, sector reads through
+  a callback (so the same code runs in the kernel and in host tests). Boot sector and $MFT bootstrap with $MFTMirr
+  fallback, update-sequence fixups (torn-write detection), runlists, $ATTRIBUTE_LIST (fragmented files, large
+  directories, names in extension records), B+ tree directory walk ($INDEX_ROOT/$INDEX_ALLOCATION, loop- and
+  depth-limited), resident/non-resident/sparse data, LZNT1-compressed files, initialized-size handling, long names
+  (shown as ASCII, '?' for other characters) and DOS 8.3 aliases. Metafiles and DOS-only names are hidden. EFS-encrypted
+  and Windows CompactOS (WOF) files are refused with a clear message instead of returning wrong data. A dirty
+  volume (Windows Fast Startup/hibernation) mounts with a warning.
+- New M071 partition scanner (`kernel/src/m071/volumes.c`): whole disk, MBR primary, MBR logical (EBR chain) and GPT,
+  recognised by boot-sector content (hidden/recovery NTFS partitions included). Marks EFI System and Windows Recovery
+  partitions; the default mount is the largest other volume (so C: wins over "System Reserved" and the ESP).
+- M006/M007/M008: `mount`, `usb-mount`, `cd`, `ls`, `pwd`, `cat`, `stat`, `crc32`, `recover` and `queue-add` work on
+  NTFS as well as FAT32 (paths with long names and spaces). New `volumes` and `mount N` commands; `info` shows NTFS
+  details. Mounting resets the working directory. `PSRE_FS_NAME_MAX` 13 -> 64 (File Explorer shows long names).
+  USB mount messages no longer print a literal "\n".
+- M005: the boot storage report lists NTFS volumes (and GPT/logical FAT32 volumes) and counts `NTFS=`.
+- GUI: Recovery Manager and File Explorer texts no longer say FAT32-only (test m042 updated for the new message).
+- Tests: `make test-m071` (about 20 s, needs only cc + gzip). NTFS images built by `tools/make_ntfs_test_images.sh`
+  (mkntfs + ntfs-3g) are committed with a manifest of every file's size and CRC32: the engine must reproduce all
+  3,020 + 615 entries on 4 KiB- and 64 KiB-cluster volumes (3,000-file directory, 900-extent file with
+  $ATTRIBUTE_LIST, sparse, LZNT1, Unicode/long/DOS names). Targeted checks, corruption fuzzing under ASan/UBSan
+  (60 rounds in the suite; 2,000 + 1,000 rounds run during development found and fixed two undefined shifts), and an
+  integration test of the real shell layer on GPT, MBR+EBR and USB disks. All 41 host test suites pass.
+- Verified in QEMU: SATA GPT (Recovery + ESP + C:), IDE MBR with a logical NTFS partition, File Explorer browsing NTFS;
+  CRC32 and SHA-256 results match the host.
+
 ## Build 4.9.29 — SATA (AHCI) disk support
 Before: only legacy IDE (ATA PIO, ports 0x1F0/0x170) was implemented. On modern PCs, and on QEMU `-M q35`, SATA disks
 sit behind an AHCI controller, so PSRE saw the "SATA controller" in the PCI list but reported 0 disks.

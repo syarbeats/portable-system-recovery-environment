@@ -34,6 +34,8 @@ bool psre_m061_open(psre_m036_app_id_t app);
 bool psre_m061_on_event(psre_m036_app_id_t app, const psre_input_event_t *event, void *state);
 /* Draw the terminal inside its window (called from the desktop overlay painter). */
 bool psre_m061_render(void);
+/* Draws the terminal's text if window is the terminal window (back-to-front painting). */
+bool psre_m061_render_window(psre_m034_window_id_t window);
 /* Current scroll bar layout; false while the terminal is closed or not drawable. */
 bool psre_m061_get_scrollbar(psre_m061_scrollbar_t *out);
 /* Run one line exactly as if typed + Enter (echo included). */

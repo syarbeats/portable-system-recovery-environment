@@ -31,9 +31,11 @@ typedef struct {
     uint32_t events, clicks, key_inputs, redraws;
     widget_t widgets[PSRE_M038_MAX_WIDGETS];
     psre_m038_widget_id_t z_order[PSRE_M038_MAX_WIDGETS];
+    uint32_t generation;
 } container_t;
 
 static container_t containers[PSRE_M038_MAX_CONTAINERS];
+static uint32_t last_generation; /* never reset, so a generation number is never reused */
 static psre_m038_status_t status;
 static psre_m038_theme_t theme = {.text = {35, 43, 55},
                                   .disabled = {130, 135, 145},
@@ -198,8 +200,14 @@ psre_m038_container_id_t psre_m038_create_container(psre_m036_app_id_t app) {
     }
     for (uint8_t i = 0; i < PSRE_M038_MAX_CONTAINERS; ++i) {
         if (!containers[i].used) {
-            containers[i] = (container_t){
-                .used = true, .app = app, .window = ai.window, .focused_widget = PSRE_M038_INVALID_WIDGET};
+            if (++last_generation == 0) {
+                last_generation = 1;
+            }
+            containers[i] = (container_t){.used = true,
+                                          .app = app,
+                                          .window = ai.window,
+                                          .focused_widget = PSRE_M038_INVALID_WIDGET,
+                                          .generation = last_generation};
             ++status.container_count;
             return i;
         }
@@ -248,7 +256,8 @@ bool psre_m038_get_container(psre_m038_container_id_t id, psre_m038_container_in
                                         .events = c->events,
                                         .clicks = c->clicks,
                                         .key_inputs = c->key_inputs,
-                                        .redraws = c->redraws};
+                                        .redraws = c->redraws,
+                                        .generation = c->generation};
     return true;
 }
 
@@ -649,6 +658,25 @@ bool psre_m038_render_container(psre_m038_container_id_t id) {
     bool ok = render_container(id, c);
     if (!ok) {
         ++status.render_errors;
+    }
+    return ok;
+}
+
+bool psre_m038_render_window(psre_m034_window_id_t window) {
+    if (!status.initialized) {
+        return false;
+    }
+    bool ok = true;
+    for (uint8_t i = 0; i < PSRE_M038_MAX_CONTAINERS; ++i) {
+        container_t *c = &containers[i];
+        if (!c->used || c->window != window) {
+            continue;
+        }
+        ++status.render_calls;
+        if (!render_container(i, c)) {
+            ++status.render_errors;
+            ok = false;
+        }
     }
     return ok;
 }

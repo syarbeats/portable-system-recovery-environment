@@ -2,42 +2,59 @@
 #include <psre/m005/storage.h>
 #include <psre/m070/ahci.h>
 #include <psre/m005/fat32.h>
+#include <psre/m071/volumes.h>
 #include <psre/serial.h>
 #include <stdint.h>
 
-static uint32_t le32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+static void write_dec(uint64_t x) {
+    char b[21];
+    unsigned n = 0;
+    do {
+        b[n++] = (char)('0' + x % 10u);
+        x /= 10u;
+    } while (x && n < sizeof(b));
+    while (n) {
+        serial_write_char(b[--n]);
+    }
 }
 
-static void probe(uint8_t dev) {
+static void check_readable(uint8_t dev) {
     uint8_t s[512] __attribute__((aligned(16)));
     if (!psre_ata_read_sector(dev, 0, s)) {
         serial_write("[M005] Sector-zero read failed\n");
         return;
     }
     psre_storage_record_readable();
-    psre_fat32_volume_t v = {0};
-    if (psre_fat32_probe(dev, 0, &v)) {
-        psre_storage_record_fat32();
-        psre_fat32_report(&v);
-        return;
-    }
-    if (s[510] != 0x55 || s[511] != 0xAA) {
-        return;
-    }
-    for (unsigned p = 0; p < 4; p++) {
-        const uint8_t *e = &s[446 + p * 16];
-        uint8_t t = e[4];
-        uint32_t start = le32(&e[8]);
-        if (!start || !(t == 0x0B || t == 0x0C || t == 0x1B || t == 0x1C)) {
+}
+
+/* Reports every FAT32 and NTFS volume found by the M071 scanner (whole disk, MBR, MBR logical, GPT). */
+static void report_volumes(void) {
+    static psre_volume_t volumes[PSRE_VOLUMES_MAX];
+    uint32_t count = psre_volumes_scan(false, volumes, PSRE_VOLUMES_MAX);
+    for (uint32_t i = 0; i < count; ++i) {
+        const psre_volume_t *v = &volumes[i];
+        if (v->fs == PSRE_VOLUME_FAT32) {
+            psre_fat32_volume_t fv = {0};
+            if (psre_fat32_probe(v->device, v->lba, &fv)) {
+                psre_storage_record_fat32();
+                psre_fat32_report(&fv);
+            }
             continue;
         }
-        if (psre_fat32_probe(dev, start, &v)) {
-            psre_storage_record_fat32();
-            psre_fat32_report(&v);
-        } else {
-            serial_write("[M005] FAT32 partition entry found but BPB invalid\n");
+        psre_storage_record_ntfs();
+        serial_write("[M005] NTFS volume: device ");
+        write_dec(v->device);
+        serial_write(", ");
+        serial_write(psre_volume_scheme_name(v->scheme));
+        if (v->partition) {
+            serial_write(" partition ");
+            write_dec(v->partition);
         }
+        serial_write(", LBA ");
+        write_dec(v->lba);
+        serial_write(", ");
+        write_dec(v->sectors / 2048u);
+        serial_write(" MiB\n");
     }
 }
 
@@ -52,9 +69,10 @@ void psre_m005_initialize(void) {
     const psre_ata_device_t *d = psre_storage_get_devices();
     for (uint8_t i = 0; i < PSRE_STORAGE_MAX_DEVICES; i++) {
         if (d[i].present) {
-            probe(i);
+            check_readable(i);
         }
     }
+    report_volumes();
     psre_storage_report();
     psre_ahci_report();
     serial_write("[M005] Read-only storage discovery complete\n");

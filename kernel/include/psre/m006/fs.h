@@ -4,26 +4,36 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <psre/m005/fat32.h>
-#define PSRE_FS_NAME_MAX 13
+/* Longest file name kept in listings (bytes incl. NUL). FAT32 uses 8.3 names; NTFS names are longer. */
+#define PSRE_FS_NAME_MAX 64
 #define PSRE_FS_MAX_PATH 128
+/* Mounts the first suitable FAT32 or NTFS volume (M071 scanner; an EFI System Partition is used only if
+   nothing else is found). The psre_fat32_ prefix is historical: both file systems are handled. */
 bool psre_fat32_mount_first(void);
 bool psre_fat32_mount_usb(void);
+/* M071: list the FAT32/NTFS volumes on ATA/SATA disks, and mount one by its number in that list. */
+void psre_fs_list_volumes(void);
+bool psre_fs_mount_volume_number(uint32_t number);
+/* "FAT32", "NTFS" or "none". */
+const char *psre_fs_mounted_type_name(void);
+/* Prints details of a mounted NTFS volume; returns false (and prints nothing) for FAT32 or no mount. */
+bool psre_fs_report_mounted(void);
 bool psre_fat32_is_mounted(void);
 const psre_fat32_volume_t *psre_fat32_get_mounted(void);
 /* Prints precise diagnostics on failure; returns true on a complete listing. */
 bool psre_fat32_list_root(void);
 /* Reads a root-directory 8.3 filename; read-only. */
 bool psre_fat32_cat_root(const char *short_name);
-/* M007 read-only path operations; path components use FAT 8.3 names. */
+/* M007 read-only path operations; FAT32 path components are 8.3 names, NTFS components are long names. */
 bool psre_m007_change_dir(const char *path);
 const char *psre_m007_get_cwd(void);
 bool psre_m007_list_dir(const char *path);
 #define PSRE_M007_MAX_DIRECTORY_ENTRIES 64u
 
 typedef struct {
-    char name[14];
-    uint32_t size;
-    uint32_t first_cluster;
+    char name[PSRE_FS_NAME_MAX];
+    uint32_t size;          /* NTFS files larger than 4 GiB show 4294967295 */
+    uint32_t first_cluster; /* FAT32: first cluster; NTFS: MFT record number */
     uint8_t attributes;
 } psre_m007_dir_entry_t;
 

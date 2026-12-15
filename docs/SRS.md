@@ -105,4 +105,4 @@ PSRE is a layered operating system:
 - Firmware and hardware behavior varies; validate QEMU before physical hardware.
 - Bootloader protocol and media packaging evolve; pin and record the Limine release used for each reproducible build.
 - Hardware driver development is substantial, especially Wi-Fi, NVMe, and modern graphics.
-- NTFS support is a later project decision; initial filesystem targets are FAT32 and ISO9660.
+- Filesystem targets: FAT32 (M005-M007) and read-only NTFS (M071, build 4.9.30); ISO9660 remains planned.

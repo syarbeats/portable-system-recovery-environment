@@ -43,6 +43,10 @@ bool psre_m034_set_desktop_painter(psre_m034_desktop_painter_t painter);
 /* Optional overlay painter, called after all windows and before the pointer on EVERY render,
    so taskbar, menus and application content survive redraws caused by input events. */
 bool psre_m034_set_overlay_painter(psre_m034_desktop_painter_t painter);
+/* Optional window content painter, called for each visible window right after its frame and body, in
+   stacking order (back to front). Content painted here is covered correctly by windows in front of it. */
+typedef bool (*psre_m034_window_painter_t)(psre_m034_window_id_t window);
+bool psre_m034_set_window_painter(psre_m034_window_painter_t painter);
 bool psre_m034_handle_event(const psre_input_event_t *event);
 bool psre_m034_get_window(psre_m034_window_id_t id, psre_m034_window_info_t *out);
 const psre_m034_status_t *psre_m034_get_status(void);

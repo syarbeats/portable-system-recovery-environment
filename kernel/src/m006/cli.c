@@ -138,9 +138,10 @@ static void help(void) {
         "  help          show commands\n"
         "  info          show storage/volume status\n"
         "  sata-info     show AHCI controllers and SATA disks\n"
-        "  mount         probe and mount first FAT32 volume\n"
+        "  volumes       list FAT32 and NTFS volumes on ATA/SATA disks\n"
+        "  mount [N]     mount the largest data volume, or volume N from 'volumes'\n"
         "  pwd           print current directory\n"
-        "  cd PATH       change directory (8.3 names; / and .. supported)\n"
+        "  cd PATH       change directory (FAT32: 8.3 names; NTFS: long names; / and .. supported)\n"
         "  ls [PATH]     list current directory or PATH\n"
         "  cat PATH      print a file\n"
         "  stat PATH     show file/directory metadata\n"
@@ -245,6 +246,9 @@ static void help(void) {
 
 static void show_info(void) {
     psre_storage_report();
+    if (psre_fs_report_mounted()) {
+        return; /* NTFS */
+    }
     const psre_fat32_volume_t *v = psre_fat32_get_mounted();
     if (!v) {
         serial_write("[M006] No filesystem mounted.\n");
@@ -372,8 +376,21 @@ void psre_m006_execute(const char *input) {
         } else {
             serial_write("[M053] Port scan incomplete or Hub not probed.\n");
         }
+    } else if (equal(cmd, "volumes")) {
+        psre_fs_list_volumes();
     } else if (equal(cmd, "mount")) {
-        if (psre_fat32_mount_first()) {
+        uint32_t number = 0;
+        bool numeric = *arg != 0;
+        for (const char *d = arg; *d; ++d) {
+            if (*d < '0' || *d > '9' || number > 1000u) {
+                numeric = false;
+                break;
+            }
+            number = number * 10u + (uint32_t)(*d - '0');
+        }
+        if (*arg && !numeric) {
+            serial_write("[M007] Usage: mount [N]  (N from 'volumes')\n");
+        } else if (numeric ? psre_fs_mount_volume_number(number) : psre_fat32_mount_first()) {
             (void)psre_m007_change_dir("/");
             serial_write("[M007] Volume mounted.\n");
         } else {
