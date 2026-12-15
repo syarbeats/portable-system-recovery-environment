@@ -65,6 +65,22 @@ struct limine_rsdp_request {
 };
 extern volatile struct limine_rsdp_request psre_rsdp_request;
 
+/* Executable command line ("cmdline:" in limine.conf). */
+#define LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID \
+    { LIMINE_COMMON_MAGIC_0, LIMINE_COMMON_MAGIC_1, 0x4b161536e598651eULL, 0xb390ad4a2f1f303aULL }
+
+struct limine_executable_cmdline_response {
+    uint64_t revision;
+    char *cmdline;
+};
+
+struct limine_executable_cmdline_request {
+    uint64_t id[4];
+    uint64_t revision;
+    struct limine_executable_cmdline_response *response;
+};
+extern volatile struct limine_executable_cmdline_request psre_cmdline_request;
+
 #define LIMINE_FRAMEBUFFER_MODEL_TEXT 0
 #define LIMINE_FRAMEBUFFER_MODEL_RGB  1
 

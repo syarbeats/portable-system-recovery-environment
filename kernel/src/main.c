@@ -28,6 +28,8 @@
 #include <psre/m055/input_service.h>
 #include <psre/m056/diagnostics.h>
 #include <psre/m058/diagnostics.h>
+#include <psre/m072/clock.h>
+#include <psre/limine.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "../../arch/x86_64/cpu.h"
@@ -127,6 +129,30 @@ __attribute__((noreturn)) void psre_kernel_main(void) {
     psre_m054_boot_ui_step("CPU / GDT / IDT / PIC / PIT", "OK");
     psre_wait_for_pit_test();
     psre_m054_boot_ui_step("PIT timer interrupt self-test", "OK");
+
+    /* M072: wall-clock time from the CMOS RTC (needs the PIT running). */
+    {
+        const char *cmdline = psre_cmdline_request.response ? psre_cmdline_request.response->cmdline : 0;
+        bool clock_ok = psre_m072_initialize(cmdline);
+        serial_write(clock_ok ? "[PASS] M072 RTC read:"
+                              : "[WARN] M072 RTC unavailable; taskbar shows uptime\n");
+        if (clock_ok) {
+            psre_m072_datetime_t now;
+            char d[12], t[9], z[10];
+            (void)psre_m072_now(&now);
+            psre_m072_format_date(&now, d);
+            psre_m072_format_time(&now, t);
+            psre_m072_format_offset(psre_m072_get_offset_minutes(), z);
+            serial_write(" ");
+            serial_write(d);
+            serial_write(" ");
+            serial_write(t);
+            serial_write(" ");
+            serial_write(z);
+            serial_write("\n");
+        }
+        psre_m054_boot_ui_step("Real-time clock", clock_ok ? "OK" : "WARN");
+    }
 
     /* M004: read-only ACPI and PCI hardware inventory. */
     psre_m004_initialize();

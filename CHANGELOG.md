@@ -1,3 +1,27 @@
+## Build 4.9.33 — Taskbar wall clock (current time and date)
+The counter at the right end of the taskbar showed the time since boot (00:20:34). It now shows the current time.
+- New module M072 (`kernel/src/m072/clock.c`, `rtc.c`): reads the battery-backed CMOS real-time clock (ports
+  0x70/0x71) at boot, read-only. Waits for "update in progress" to clear and reads twice until both passes agree;
+  handles BCD and binary registers, 12- and 24-hour mode and the century register (0x32, optional). Invalid or
+  missing CMOS values are rejected. Between reads the time advances with the 100 Hz PIT; the RTC is read again once
+  an hour to cancel drift (and on `rtc-sync`).
+- Time zone: the RTC holds local time on Windows PCs and UTC on most Linux-only PCs, so a UTC offset (UTC-12:00 to
+  UTC+14:00) is added. Set it at build time (`make PSRE_TZ=+07:00`), in `limine.conf` (`cmdline: tz=+07:00`, uses
+  the Limine executable command line request) or at run time with `timezone +07:00` (until reboot). Default: UTC.
+- Taskbar (M035): the tray shows the time on top and the date below ("16:39:05" / "15 Dec 2026"). Clicking it
+  opens a calendar flyout: large time, full date ("Tuesday, 15 December 2026"), time zone and uptime, a month
+  calendar (Monday first, today highlighted, weekends tinted) with previous/next month buttons; clicking the month
+  title returns to today. Esc, a click elsewhere, the Start button or opening an app closes it. Without a usable RTC
+  the tray falls back to the uptime, labelled "uptime". The clock is redrawn once per displayed second.
+- Commands: `date` (also `time`, `m072-info`), `timezone [OFFSET]` (also `tz`; accepts +07:00, -05:00, +0530, +7,
+  UTC, UTC+8), `rtc-sync`. Boot log: `[PASS] M072 RTC read: 15 Dec 2026 16:39:05 UTC+07:00`.
+- QEMU: `make run` now passes `QEMU_RTC=-rtc base=localtime` so the clock matches the host with the default UTC
+  setting. Test a UTC RTC with `make run QEMU_RTC="-rtc base=utc" PSRE_TZ=+07:00`.
+- Tests: new tests/m072 suite (date arithmetic checked against the C library over 200 years, CMOS decoding incl.
+  12-hour/BCD/binary/bad values, offset parsing, PIT advance, midnight roll-over, hourly resync, failed resync,
+  boot command line). M035 test covers the tray text, per-second refresh and the calendar flyout clicks. All 42
+  suites pass (44 scripts incl. GUI launch tests).
+
 
 ## Build 4.9.32 — File Explorer in the style of Windows Explorer
 The File Explorer was a grid of text buttons ("Up", "Prev", "Next", "Stage", "Add Q", "ClearQ"), a path textbox, a

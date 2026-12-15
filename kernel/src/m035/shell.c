@@ -9,6 +9,7 @@
 #include <psre/m061/terminal.h>
 #include <psre/m062/ui3d.h>
 #include <psre/m067/diag.h>
+#include <psre/m072/clock.h>
 #include <psre/m030/input.h>
 #include <psre/m031/framebuffer.h>
 #include <psre/m032/graphics.h>
@@ -21,6 +22,11 @@
 #define MENU_WIDTH      224
 #define MENU_ROW_HEIGHT 30
 #define MENU_ITEMS      6u
+#define TRAY_WIDTH      112 /* clock tray at the right end of the taskbar */
+#define CAL_WIDTH       288 /* calendar flyout */
+#define CAL_HEIGHT      278
+#define CAL_CELL_W      36
+#define CAL_CELL_H      22
 
 static psre_m035_status_t status;
 static psre_m030_subscription_t subscription;
@@ -43,7 +49,7 @@ static const char *app_contents[PSRE_M035_APP_COUNT] = {
     "", /* Recovery Manager: M041 owns the whole body (path box, labels, buttons). Window body text would be
            painted underneath those widgets and show through their transparent backgrounds. */
     "SYSTEM INFORMATION\n\nArchitecture: x86_64\nBoot: UEFI / Limine\nGraphics: M031-M033\nWindow Manager: "
-    "M034\nGUI Shell: M035\nApplication Framework: M036\n\nClock: system uptime",
+    "M034\nGUI Shell: M035\nApplication Framework: M036\n\nClock: CMOS RTC + time zone (M072)",
     "USB DEVICE MANAGER\n\nHost controller: xHCI foundation\nHID keyboard/mouse: M023-M030\n\nUSB Mass "
     "Storage: NOT IMPLEMENTED\nDevice inventory UI: foundation only",
     "PSRE SETTINGS\n\nDisplay: Limine framebuffer\nTheme: Dark blue\nInput: USB HID via M030\nWindow system: "
@@ -79,21 +85,47 @@ static uint32_t screen_height(void) {
     return fb && fb->available ? (uint32_t)fb->height : 0u;
 }
 
-static void make_clock(char out[9]) {
-    uint64_t seconds = psre_pit_ticks() / 100u;
+static void uptime_text(uint64_t seconds, char out[9]) {
     uint32_t h = (uint32_t)((seconds / 3600u) % 100u);
     uint32_t m = (uint32_t)((seconds / 60u) % 60u);
-    uint32_t s = (uint32_t)(seconds % 60u);
+    uint32_t sec = (uint32_t)(seconds % 60u);
     out[0] = (char)('0' + h / 10u);
     out[1] = (char)('0' + h % 10u);
     out[2] = ':';
     out[3] = (char)('0' + m / 10u);
     out[4] = (char)('0' + m % 10u);
     out[5] = ':';
-    out[6] = (char)('0' + s / 10u);
-    out[7] = (char)('0' + s % 10u);
+    out[6] = (char)('0' + sec / 10u);
+    out[7] = (char)('0' + sec % 10u);
     out[8] = 0;
-    status.uptime_seconds = seconds;
+}
+
+/* What the taskbar clock shows: the local time and date from the RTC (M072), or the uptime when the
+   machine has no usable RTC. Also remembers the shown second so psre_m035_refresh_clock knows when the
+   picture is out of date. */
+typedef struct {
+    bool wall; /* true: wall-clock time; false: uptime */
+    psre_m072_datetime_t now;
+    char time[9];  /* "16:39:05" */
+    char date[12]; /* "15 Dec 2026" */
+} clock_view_t;
+
+static void read_clock(clock_view_t *view) {
+    uint64_t uptime = psre_pit_ticks() / 100u;
+    status.uptime_seconds = uptime;
+    view->wall = psre_m072_now(&view->now);
+    if (view->wall) {
+        psre_m072_format_time(&view->now, view->time);
+        psre_m072_format_date(&view->now, view->date);
+        status.clock_seconds = psre_m072_to_seconds(&view->now);
+    } else {
+        uptime_text(uptime, view->time);
+        static const char label[] = "uptime";
+        for (uint32_t i = 0; i < sizeof(label); ++i) {
+            view->date[i] = label[i];
+        }
+        status.clock_seconds = uptime;
+    }
 }
 
 /* ---- 3D desktop drawing (M062 theme) ------------------------------------ */
@@ -212,6 +244,219 @@ static bool text_shadow(const char *s, int32_t x, int32_t y, uint32_t w, uint32_
     return text(s, x, y, w, h, fg) && ok;
 }
 
+static bool text_font(const char *s, int32_t x, int32_t y, uint32_t w, psre_m033_font_t font,
+                      psre_m032_color_t fg) {
+    psre_m033_text_style_t st = {.x = x,
+                                 .y = y,
+                                 .width = w,
+                                 .height = font == PSRE_M033_FONT_8X16 ? 16u : 14u,
+                                 .spacing = 1,
+                                 .font = font,
+                                 .foreground = fg,
+                                 .background = {0, 0, 0},
+                                 .opaque_background = false};
+    return psre_m033_draw_string(s, &st);
+}
+
+/* x that centres s (8x8 UI font) in the span [x, x + w). */
+static int32_t centered_x(const char *s, int32_t x, int32_t w) {
+    int32_t tw = (int32_t)psre_m033_measure(s, PSRE_M033_FONT_8X8, 1).width;
+    return tw >= w ? x : x + (w - tw) / 2;
+}
+
+static void append(char *out, uint32_t size, uint32_t *n, const char *s) {
+    while (*s && *n + 1u < size) {
+        out[(*n)++] = *s++;
+    }
+    out[*n] = 0;
+}
+
+static void append_u32(char *out, uint32_t size, uint32_t *n, uint32_t v) {
+    char digits[11];
+    uint32_t count = 0;
+    do {
+        digits[count++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v && count < sizeof(digits));
+    while (count && *n + 1u < size) {
+        out[(*n)++] = digits[--count];
+    }
+    out[*n] = 0;
+}
+
+/* ---- calendar flyout (opened by clicking the taskbar clock) --------------- */
+static void calendar_origin(int32_t *x, int32_t *y) {
+    *x = (int32_t)screen_width() - CAL_WIDTH - 8;
+    *y = (int32_t)screen_height() - TASKBAR_HEIGHT - CAL_HEIGHT - 8;
+    if (*x < 4) {
+        *x = 4;
+    }
+    if (*y < 4) {
+        *y = 4;
+    }
+}
+
+/* Month navigation buttons and the month title, relative to the flyout origin. */
+#define CAL_NAV_Y    74
+#define CAL_NAV_SIZE 22
+#define CAL_PREV_X   14
+#define CAL_NEXT_X   (CAL_WIDTH - 14 - CAL_NAV_SIZE)
+#define CAL_GRID_X   ((CAL_WIDTH - 7 * CAL_CELL_W) / 2)
+#define CAL_HEAD_Y   104
+#define CAL_GRID_Y   122
+
+static void calendar_show_today(void) {
+    psre_m072_datetime_t now;
+    if (psre_m072_now(&now)) {
+        status.calendar_year = now.year;
+        status.calendar_month = now.month;
+    } else {
+        status.calendar_year = 1970;
+        status.calendar_month = 1;
+    }
+}
+
+static void calendar_step(int32_t months) {
+    int32_t index = (int32_t)status.calendar_year * 12 + (int32_t)status.calendar_month - 1 + months;
+    if (index < 1970 * 12) {
+        index = 1970 * 12;
+    }
+    if (index > 2199 * 12 + 11) {
+        index = 2199 * 12 + 11;
+    }
+    status.calendar_year = (uint16_t)(index / 12);
+    status.calendar_month = (uint8_t)(index % 12 + 1);
+}
+
+static bool draw_calendar(const clock_view_t *clock) {
+    int32_t x, y;
+    calendar_origin(&x, &y);
+    bool ok = psre_m062_shadow(x, y, CAL_WIDTH, CAL_HEIGHT, 9, 3, 5, 120);
+    ok = psre_m062_round_gradient(x, y, CAL_WIDTH, CAL_HEIGHT, 8, PSRE_M062_CORNER_ALL, color(92, 132, 190),
+                                  color(40, 62, 100)) &&
+         ok;
+    ok = psre_m062_round_gradient(x + 1, y + 1, CAL_WIDTH - 2, CAL_HEIGHT - 2, 7, PSRE_M062_CORNER_ALL,
+                                  color(30, 44, 74), color(14, 22, 42)) &&
+         ok;
+    ok = psre_m062_round_blend(x + 2, y + 2, CAL_WIDTH - 4, 30, 6, PSRE_M062_CORNER_TOP, color(255, 255, 255),
+                               14) &&
+         ok;
+    psre_m032_color_t bright = color(240, 246, 252);
+    psre_m032_color_t dim = color(150, 178, 215);
+    char line[48];
+    uint32_t n = 0;
+    char up[9];
+    uptime_text(status.uptime_seconds, up);
+
+    /* header: big time, full date, time zone */
+    ok = text_font(clock->time, x + 16, y + 12, CAL_WIDTH - 32, PSRE_M033_FONT_8X16, bright) && ok;
+    if (clock->wall) {
+        append(line, sizeof(line), &n, psre_m072_weekday_name(clock->now.weekday));
+        append(line, sizeof(line), &n, ", ");
+        append_u32(line, sizeof(line), &n, clock->now.day);
+        append(line, sizeof(line), &n, " ");
+        append(line, sizeof(line), &n, psre_m072_month_name(clock->now.month));
+        append(line, sizeof(line), &n, " ");
+        append_u32(line, sizeof(line), &n, clock->now.year);
+        ok = text(line, x + 16, y + 34, CAL_WIDTH - 32, 12, bright) && ok;
+        char zone[10];
+        psre_m072_format_offset(psre_m072_get_offset_minutes(), zone);
+        n = 0;
+        append(line, sizeof(line), &n, zone);
+        append(line, sizeof(line), &n, "   Uptime ");
+        append(line, sizeof(line), &n, up);
+        ok = text(line, x + 16, y + 50, CAL_WIDTH - 32, 12, dim) && ok;
+    } else {
+        ok = text("No CMOS real-time clock found", x + 16, y + 34, CAL_WIDTH - 32, 12, bright) && ok;
+        ok = text("The taskbar shows the uptime.", x + 16, y + 50, CAL_WIDTH - 32, 12, dim) && ok;
+    }
+    ok = psre_m062_blend(x + 12, y + 67, CAL_WIDTH - 24, 1, color(255, 255, 255), 40) && ok;
+
+    /* month title with previous / next buttons */
+    ok = psre_m062_button(x + CAL_PREV_X, y + CAL_NAV_Y, CAL_NAV_SIZE, CAL_NAV_SIZE, color(45, 75, 125),
+                          PSRE_M062_BTN_NORMAL) &&
+         ok;
+    ok = psre_m062_button(x + CAL_NEXT_X, y + CAL_NAV_Y, CAL_NAV_SIZE, CAL_NAV_SIZE, color(45, 75, 125),
+                          PSRE_M062_BTN_NORMAL) &&
+         ok;
+    int32_t arrow_y = y + CAL_NAV_Y + (psre_m033_ui_large() ? 4 : 7);
+    ok = text("<", x + CAL_PREV_X + 7, arrow_y, 10, 12, bright) && ok;
+    ok = text(">", x + CAL_NEXT_X + 8, arrow_y, 10, 12, bright) && ok;
+    n = 0;
+    append(line, sizeof(line), &n, psre_m072_month_name(status.calendar_month));
+    append(line, sizeof(line), &n, " ");
+    append_u32(line, sizeof(line), &n, status.calendar_year);
+    ok = text_shadow(line, centered_x(line, x, CAL_WIDTH), arrow_y, CAL_WIDTH - 80, 12, bright) && ok;
+
+    /* weekday header (week starts on Monday) and the day grid */
+    static const char *const heads[7] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
+    int32_t gx = x + CAL_GRID_X;
+    for (int32_t c = 0; c < 7; ++c) {
+        ok = text(heads[c], centered_x(heads[c], gx + c * CAL_CELL_W, CAL_CELL_W), y + CAL_HEAD_Y, CAL_CELL_W,
+                  12, c >= 5 ? color(235, 160, 160) : dim) &&
+             ok;
+    }
+    psre_m072_datetime_t first = {.year = status.calendar_year, .month = status.calendar_month, .day = 1};
+    psre_m072_from_seconds(psre_m072_to_seconds(&first), &first); /* fills in the weekday */
+    int32_t column = (first.weekday + 6) % 7;                     /* Monday = 0 */
+    uint8_t days = psre_m072_days_in_month(status.calendar_year, status.calendar_month);
+    bool this_month =
+        clock->wall && clock->now.year == status.calendar_year && clock->now.month == status.calendar_month;
+    for (uint8_t day = 1; day <= days; ++day) {
+        int32_t cell = column + day - 1;
+        int32_t cx = gx + (cell % 7) * CAL_CELL_W;
+        int32_t cy = y + CAL_GRID_Y + (cell / 7) * CAL_CELL_H;
+        bool today = this_month && clock->now.day == day;
+        if (today) {
+            ok = psre_m062_round_gradient(cx + 3, cy, CAL_CELL_W - 6, CAL_CELL_H - 2, 6, PSRE_M062_CORNER_ALL,
+                                          color(80, 150, 235), color(36, 96, 185)) &&
+                 ok;
+        }
+        char label[3];
+        uint32_t ln = 0;
+        append_u32(label, sizeof(label), &ln, day);
+        psre_m032_color_t fg = today ? color(255, 255, 255) : (cell % 7 >= 5 ? color(235, 175, 175) : bright);
+        ok = text(label, centered_x(label, cx, CAL_CELL_W), cy + (psre_m033_ui_large() ? 3 : 6), CAL_CELL_W,
+                  12, fg) &&
+             ok;
+    }
+    ok = text("Month title: back to today", x + 16, y + CAL_HEIGHT - 18, CAL_WIDTH - 32, 12, dim) && ok;
+    return ok;
+}
+
+void psre_m035_toggle_calendar(void) {
+    if (!status.initialized) {
+        return;
+    }
+    status.calendar_open = !status.calendar_open;
+    if (status.calendar_open) {
+        status.start_menu_open = false;
+        calendar_show_today();
+    }
+    (void)psre_m034_render();
+}
+
+/* Handles a left click while the flyout is open. Returns true if the click was inside it. */
+static bool calendar_click(int32_t px, int32_t py) {
+    int32_t x, y;
+    calendar_origin(&x, &y);
+    if (px < x || py < y || px >= x + CAL_WIDTH || py >= y + CAL_HEIGHT) {
+        return false;
+    }
+    int32_t rx = px - x, ry = py - y;
+    if (ry >= CAL_NAV_Y && ry < CAL_NAV_Y + CAL_NAV_SIZE) {
+        if (rx >= CAL_PREV_X && rx < CAL_PREV_X + CAL_NAV_SIZE) {
+            calendar_step(-1);
+        } else if (rx >= CAL_NEXT_X && rx < CAL_NEXT_X + CAL_NAV_SIZE) {
+            calendar_step(1);
+        } else {
+            calendar_show_today();
+        }
+    }
+    (void)psre_m034_render();
+    return true;
+}
+
 static bool draw_icon(int32_t x, int32_t y, const char *label, uint8_t kind) {
     bool ok = psre_m062_tile(x, y, 44, kind_color(kind));
     ok = draw_glyph(kind, x, y, 44) && ok;
@@ -277,12 +522,21 @@ static bool draw_taskbar_and_menu(void) {
     ok = draw_glyph(2, 146, y + 4, 22) && ok;
     ok = psre_m062_tile(172, y + 4, 22, kind_color(4)) && ok;
     ok = draw_glyph(4, 172, y + 4, 22) && ok;
-    /* clock in a sunken tray */
-    char clock[9];
-    make_clock(clock);
-    ok = psre_m062_inset((int32_t)w - 98, y + 4, 90, 22, color(8, 13, 26)) && ok;
-    ok = text_shadow(clock, (int32_t)w - 88, y + (psre_m033_ui_large() ? 8 : 11), 80, 12,
-                     color(225, 236, 250)) &&
+    /* clock in a sunken tray: time on top, date below (like the Windows notification area) */
+    clock_view_t clock;
+    read_clock(&clock);
+    int32_t tray_x = (int32_t)w - TRAY_WIDTH - 8;
+    ok = psre_m062_inset(tray_x, y + 3, TRAY_WIDTH, 24,
+                         status.calendar_open ? color(30, 52, 92) : color(8, 13, 26)) &&
+         ok;
+    bool large = psre_m033_ui_large();
+    int32_t time_y = large ? y + 3 : y + 6;
+    int32_t date_y = large ? y + 15 : y + 17;
+    ok = text_shadow(clock.time, centered_x(clock.time, tray_x, TRAY_WIDTH), time_y, TRAY_WIDTH, 12,
+                     color(235, 242, 252)) &&
+         ok;
+    ok = text(clock.date, centered_x(clock.date, tray_x, TRAY_WIDTH), date_y, TRAY_WIDTH, 12,
+              color(150, 178, 215)) &&
          ok;
 
     if (status.start_menu_open) {
@@ -323,6 +577,9 @@ static bool draw_taskbar_and_menu(void) {
                  ok;
         }
     }
+    if (status.calendar_open) {
+        ok = draw_calendar(&clock) && ok;
+    }
     ++status.redraws;
     return ok;
 }
@@ -356,10 +613,11 @@ bool psre_m035_refresh_clock(void) {
     if (!status.initialized) {
         return false;
     }
-    if (psre_pit_ticks() / 100u == status.uptime_seconds) {
+    uint64_t shown = psre_m072_available() ? psre_m072_now_seconds() : psre_pit_ticks() / 100u;
+    if (shown == status.clock_seconds) {
         return false; /* the clock already shows this second */
     }
-    return psre_m034_render(); /* draws the new time (make_clock updates uptime_seconds) */
+    return psre_m034_render(); /* draws the new time (read_clock updates clock_seconds) */
 }
 
 bool psre_m035_render(void) {
@@ -452,6 +710,7 @@ void psre_m035_toggle_start_menu(void) {
     status.start_menu_open = !status.start_menu_open;
     if (status.start_menu_open) {
         status.selected_menu_item = 0;
+        status.calendar_open = false;
     }
     (void)psre_m034_render();
 }
@@ -503,6 +762,7 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
         }
         ++status.app_launches;
         status.start_menu_open = false;
+        status.calendar_open = false;
         (void)psre_m035_render();
         return true;
     }
@@ -549,6 +809,7 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
     }
     ++status.app_launches;
     status.start_menu_open = false;
+    status.calendar_open = false;
     (void)psre_m035_render();
     return true;
 }
@@ -581,6 +842,11 @@ bool psre_m035_handle_event(const psre_input_event_t *event) {
     if (event->type == PSRE_INPUT_KEY_DOWN && event->code == 0x17u && /* Ctrl+Alt+T opens the terminal */
         (event->modifiers & 0x11u) && (event->modifiers & 0x44u)) {
         return psre_m035_launch_app(PSRE_M035_APP_TERMINAL);
+    }
+    if (event->type == PSRE_INPUT_KEY_DOWN && event->character == 0x1bu && status.calendar_open) {
+        status.calendar_open = false;
+        (void)psre_m034_render();
+        return true;
     }
     if (event->type == PSRE_INPUT_KEY_DOWN || event->type == PSRE_INPUT_KEY_REPEAT) {
         if (status.start_menu_open) {
@@ -617,6 +883,18 @@ bool psre_m035_handle_event(const psre_input_event_t *event) {
         int32_t x = wm->cursor_x, y = wm->cursor_y;
         uint32_t h = screen_height();
         int32_t task_y = (int32_t)h - TASKBAR_HEIGHT;
+        /* the taskbar clock opens / closes the calendar flyout */
+        if (point_in(x, y, (int32_t)screen_width() - TRAY_WIDTH - 8, task_y + 3, TRAY_WIDTH, 24)) {
+            psre_m035_toggle_calendar();
+            return true;
+        }
+        if (status.calendar_open) {
+            if (calendar_click(x, y)) {
+                return true;
+            }
+            status.calendar_open = false; /* a click elsewhere closes it, then does its normal job */
+            (void)psre_m034_render();
+        }
         if (point_in(x, y, 7, task_y + 3, START_WIDTH, 24)) {
             psre_m035_toggle_start_menu();
             return true;

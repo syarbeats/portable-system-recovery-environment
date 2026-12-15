@@ -26,6 +26,12 @@ __attribute__((used, aligned(8),
                section(".limine_requests"))) volatile struct limine_rsdp_request psre_rsdp_request = {
     .id = LIMINE_RSDP_REQUEST_ID, .revision = 0, .response = 0};
 
+/* Command line from limine.conf ("cmdline: tz=+07:00"); the response stays 0 without one. */
+__attribute__((
+    used, aligned(8),
+    section(".limine_requests"))) volatile struct limine_executable_cmdline_request psre_cmdline_request = {
+    .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID, .revision = 0, .response = 0};
+
 /* Limine framebuffer request ID from the protocol ABI; revision 0. */
 __attribute__((
     used, aligned(8),
