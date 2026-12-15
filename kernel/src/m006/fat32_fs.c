@@ -489,6 +489,79 @@ bool psre_fs_mount_volume_number(uint32_t number) {
     return mount_volume(&scanned[number - 1u]);
 }
 
+static psre_volume_t ui_volumes[PSRE_FS_MAX_VOLUMES];
+static uint32_t ui_volume_count;
+
+static bool is_mounted_volume(const psre_volume_t *v) {
+    return is_mounted && mounted_usb == v->usb && (v->usb || mounted.device_index == v->device) &&
+           mounted.partition_lba == v->lba;
+}
+
+/* FAT32 label from the boot sector (offset 0x47, 11 characters, space padded; "NO NAME" means none). */
+static void fat32_label(const psre_volume_t *v, char out[33]) {
+    out[0] = 0;
+    bool ok = v->usb ? psre_m047_read_sectors(v->lba, 1, io_sector)
+                     : psre_ata_read_sector(v->device, v->lba, io_sector);
+    if (!ok) {
+        return;
+    }
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 11u; ++i) {
+        char c = (char)io_sector[0x47 + i];
+        out[n++] = (c >= 0x20 && c < 0x7F) ? c : '?';
+    }
+    while (n && out[n - 1] == ' ') {
+        --n;
+    }
+    out[n] = 0;
+    if (n == 7 && out[0] == 'N' && out[1] == 'O' && out[2] == ' ' && out[3] == 'N' && out[4] == 'A' &&
+        out[5] == 'M' && out[6] == 'E') {
+        out[0] = 0;
+    }
+}
+
+uint32_t psre_fs_scan_volumes(psre_fs_volume_info_t *out, uint32_t capacity) {
+    ui_volume_count = psre_volumes_scan(false, ui_volumes, PSRE_FS_MAX_VOLUMES);
+    const psre_m047_status_t *u = psre_m047_get_status();
+    if (u && u->ready && ui_volume_count < PSRE_FS_MAX_VOLUMES) {
+        ui_volume_count +=
+            psre_volumes_scan(true, ui_volumes + ui_volume_count, PSRE_FS_MAX_VOLUMES - ui_volume_count);
+    }
+    char letter = 'C';
+    for (uint32_t i = 0; out && i < ui_volume_count && i < capacity; ++i) {
+        const psre_volume_t *v = &ui_volumes[i];
+        psre_fs_volume_info_t *o = &out[i];
+        o->fs = v->fs;
+        o->usb = v->usb;
+        o->efi_system = v->efi_system;
+        o->recovery = v->recovery;
+        o->mounted = is_mounted_volume(v);
+        o->letter = (v->efi_system || v->recovery || letter > 'Z') ? 0 : letter++;
+        o->sectors = v->sectors;
+        o->label[0] = 0;
+        if (v->fs == PSRE_VOLUME_FAT32) {
+            fat32_label(v, o->label);
+        } else if (o->mounted && fs_type == PSRE_VOLUME_NTFS && psre_ntfs_get_volume()) {
+            const char *l = psre_ntfs_get_volume()->label;
+            uint32_t n = 0;
+            while (l[n] && n < sizeof(o->label) - 1u) {
+                o->label[n] = l[n];
+                ++n;
+            }
+            o->label[n] = 0;
+        }
+    }
+    return ui_volume_count;
+}
+
+bool psre_fs_mount_scanned(uint32_t index) {
+    if (index >= ui_volume_count) {
+        serial_write("[M071] No such volume.\n");
+        return false;
+    }
+    return mount_volume(&ui_volumes[index]);
+}
+
 const char *psre_fs_mounted_type_name(void) {
     if (!is_mounted) {
         return "none";

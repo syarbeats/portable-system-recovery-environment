@@ -340,6 +340,7 @@ static bool shell_window_content(psre_m034_window_id_t window) {
     bool ok = psre_m038_render_window(window);
     ok = psre_m040_render_window(window) && ok;
     ok = psre_m061_render_window(window) && ok;
+    ok = psre_m042_render_window(window) && ok; /* File Explorer is custom drawn */
     return ok;
 }
 
@@ -431,6 +432,17 @@ bool psre_m035_initialize(void) {
 
 static bool point_in(int32_t x, int32_t y, int32_t rx, int32_t ry, int32_t rw, int32_t rh) {
     return x >= rx && y >= ry && x < rx + rw && y < ry + rh;
+}
+
+/* True if a visible window covers screen point (x, y). */
+static bool window_at(int32_t x, int32_t y) {
+    for (psre_m034_window_id_t id = 0; id < PSRE_M034_MAX_WINDOWS; ++id) {
+        psre_m034_window_info_t wi;
+        if (psre_m034_get_window(id, &wi) && wi.visible && point_in(x, y, wi.x, wi.y, wi.width, wi.height)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void psre_m035_toggle_start_menu(void) {
@@ -623,16 +635,19 @@ bool psre_m035_handle_event(const psre_input_event_t *event) {
                 status.start_menu_open = false;
             }
         }
-        if (point_in(x, y, 24, 54, 68, 68)) {
+        /* Desktop icons only when no window covers that spot: a click on a window (for example the File
+           Explorer's Back button above the Recovery icon on a 640x480 screen) belongs to the window. */
+        bool on_desktop = !window_at(x, y);
+        if (on_desktop && point_in(x, y, 24, 54, 68, 68)) {
             return psre_m035_launch_app(PSRE_M035_APP_RECOVERY);
         }
-        if (point_in(x, y, 24, 132, 68, 68)) {
+        if (on_desktop && point_in(x, y, 24, 132, 68, 68)) {
             return psre_m035_launch_app(PSRE_M035_APP_SYSTEM_INFO);
         }
-        if (point_in(x, y, 24, 210, 68, 68)) {
+        if (on_desktop && point_in(x, y, 24, 210, 68, 68)) {
             return psre_m035_launch_app(PSRE_M035_APP_USB_MANAGER);
         }
-        if (screen_height() > 340u && point_in(x, y, 24, 288, 68, 68)) {
+        if (on_desktop && screen_height() > 340u && point_in(x, y, 24, 288, 68, 68)) {
             return psre_m035_launch_app(PSRE_M035_APP_TERMINAL);
         }
         if (point_in(x, y, 94, task_y + 4, 22, 22)) {

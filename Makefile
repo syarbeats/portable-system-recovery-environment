@@ -1,4 +1,4 @@
-# PSRE Integrated Build 4.9.31: M001-M058 (version defined in kernel/include/psre/version.h)
+# PSRE Integrated Build 4.9.32: M001-M058 (version defined in kernel/include/psre/version.h)
 # Required: x86_64-elf GCC/G++, GNU binutils, NASM.
 
 CROSS ?= x86_64-elf-

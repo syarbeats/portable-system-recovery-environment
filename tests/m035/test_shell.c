@@ -51,6 +51,11 @@ bool psre_m042_preferred_window_size(uint32_t sw, uint32_t sh, int32_t avail, in
     return false;
 } /* shell falls back to its default size */
 
+bool psre_m042_render_window(psre_m034_window_id_t w) {
+    (void)w;
+    return true;
+}
+
 bool psre_m042_handle_event(const psre_input_event_t *event) {
     (void)event;
     return false;

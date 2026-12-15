@@ -14,6 +14,22 @@ bool psre_fat32_mount_usb(void);
 /* M071: list the FAT32/NTFS volumes on ATA/SATA disks, and mount one by its number in that list. */
 void psre_fs_list_volumes(void);
 bool psre_fs_mount_volume_number(uint32_t number);
+/* Volumes as the GUI shows them ("This PC"): ATA/SATA volumes first, then the USB disk's. Windows-style drive
+   letters (C:, D:, ...) go to volumes that are neither EFI System nor Windows Recovery partitions. */
+#define PSRE_FS_MAX_VOLUMES 16u
+
+typedef struct {
+    uint8_t fs; /* PSRE_VOLUME_FAT32 (1) or PSRE_VOLUME_NTFS (2) */
+    bool usb, efi_system, recovery, mounted;
+    char letter; /* 'C'.. or 0 when the volume gets no letter */
+    uint64_t sectors;
+    char label[33]; /* volume label if known (FAT32 always, NTFS once mounted), else "" */
+} psre_fs_volume_info_t;
+
+/* Rescans the disks; fills up to capacity entries and returns how many volumes exist. */
+uint32_t psre_fs_scan_volumes(psre_fs_volume_info_t *out, uint32_t capacity);
+/* Mounts entry index of the most recent psre_fs_scan_volumes() result. */
+bool psre_fs_mount_scanned(uint32_t index);
 /* "FAT32", "NTFS" or "none". */
 const char *psre_fs_mounted_type_name(void);
 /* Prints details of a mounted NTFS volume; returns false (and prints nothing) for FAT32 or no mount. */
