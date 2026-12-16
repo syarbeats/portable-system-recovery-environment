@@ -10,6 +10,7 @@ PSRE is a freestanding, x86_64 recovery operating environment that provides read
 
 <img width="1032" height="781" alt="image" src="https://github.com/user-attachments/assets/8bbc56e3-e112-4b95-b4c9-b1a771980e22" />
 
+![alt text](image.png)
 
 ## Build
 
@@ -149,3 +150,22 @@ date                 # show date, time, time zone and RTC details
 ```
 
 To make it permanent, build with `make PSRE_TZ=+07:00 iso`, or put `cmdline: tz=+07:00` in `limine.conf`. `make run` starts QEMU with `-rtc base=localtime`, so the clock matches your computer with the default setting; `make run QEMU_RTC="-rtc base=utc" PSRE_TZ=+07:00` simulates a UTC clock. See docs/M072_CLOCK.md.
+
+## Malware scan (offline)
+
+PSRE can check a PC's drives for malware while Windows is not running, so malware cannot hide or protect itself. It only reads the disk: nothing is deleted, moved or changed. Open **Malware Scan** (red shield on the desktop, taskbar or Start menu) and choose:
+
+* **Quick scan**: autostart entries (registry Run keys of the PC and every user, Winlogon, Image File Execution Options, scheduled tasks, Startup folders, hosts file) and the folders malware uses (Temp, Downloads, Desktop, AppData, ProgramData, Public, Recycle Bin, drive root);
+* **Full scan**: every file; **Scan folder**: the folder typed in the Folder box; **All drives**: every internal drive.
+
+Each file is checked against known-malware signatures (MD5/SHA-1/SHA-256 file hashes, PE section hashes, byte patterns: ClamAV's formats) and heuristics (`invoice.pdf.exe`, programs disguised as documents, programs in Startup/Temp/AppData, suspicious program structure, autorun.inf). Findings are sorted by severity; click one for the reason and its SHA-256. In the terminal or serial console:
+
+```
+scan quick            # or: scan full, scan folder C:\Users\bob\Downloads, scan quick all
+scan status           # progress
+scan results          # findings (medium and high; 'scan results all' for everything)
+scan load E:\clamav   # load signature files from a drive
+scan db               # loaded signatures
+```
+
+Only the harmless EICAR test file is built in as "known malware". For real signatures put ClamAV's databases on the ISO (`tools/clamav_import.sh /var/lib/clamav/main.cvd /var/lib/clamav/daily.cvd && make iso`, needs 1-2 GiB RAM in PSRE) or load them at run time; see signatures/README.md. To try it without any real malware: `sudo ./tools/make_scan_test_disk.sh && make run QEMU_SATA_DISK=./build/psre-scan-test.img`. Details and limits: docs/M073_MALWARE_SCANNER.md.

@@ -29,6 +29,7 @@
 #include <psre/m056/diagnostics.h>
 #include <psre/m058/diagnostics.h>
 #include <psre/m072/clock.h>
+#include <psre/m073/scan.h>
 #include <psre/limine.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -153,6 +154,8 @@ __attribute__((noreturn)) void psre_kernel_main(void) {
         }
         psre_m054_boot_ui_step("Real-time clock", clock_ok ? "OK" : "WARN");
     }
+    /* M073: offline malware scanner (signature files may come as boot modules). */
+    psre_scan_initialize();
 
     /* M004: read-only ACPI and PCI hardware inventory. */
     psre_m004_initialize();

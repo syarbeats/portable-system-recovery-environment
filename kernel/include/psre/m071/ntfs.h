@@ -59,6 +59,11 @@ typedef bool (*psre_ntfs_dir_cb)(void *ctx, const psre_ntfs_entry_t *entry);
 /* Parses a boot sector without touching any other state. Returns true for a usable NTFS boot sector. */
 bool psre_ntfs_check_boot(const uint8_t sector[512], psre_ntfs_volume_t *out);
 
+/* Optional faster path: reads count (1..64) consecutive sectors straight into buffer. Used for big aligned
+   file reads; metadata still goes through the single-sector reader. 0 turns it off. */
+typedef bool (*psre_ntfs_bulk_read_fn)(void *ctx, uint64_t rel_sector, uint32_t count, uint8_t *buffer);
+void psre_ntfs_set_bulk_reader(psre_ntfs_bulk_read_fn fn);
+
 /* Mounts the volume read through read_fn. volume_sectors bounds every read (0 = trust the boot sector). */
 bool psre_ntfs_mount(psre_ntfs_read_fn read_fn, void *ctx, uint64_t volume_sectors);
 void psre_ntfs_unmount(void);

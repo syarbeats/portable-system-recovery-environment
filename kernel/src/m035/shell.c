@@ -10,6 +10,7 @@
 #include <psre/m062/ui3d.h>
 #include <psre/m067/diag.h>
 #include <psre/m072/clock.h>
+#include <psre/m074/scan_app.h>
 #include <psre/m030/input.h>
 #include <psre/m031/framebuffer.h>
 #include <psre/m032/graphics.h>
@@ -21,7 +22,7 @@
 #define START_WIDTH     78
 #define MENU_WIDTH      224
 #define MENU_ROW_HEIGHT 30
-#define MENU_ITEMS      6u
+#define MENU_ITEMS      7u
 #define TRAY_WIDTH      112 /* clock tray at the right end of the taskbar */
 #define CAL_WIDTH       288 /* calendar flyout */
 #define CAL_HEIGHT      278
@@ -42,9 +43,9 @@ static void shell_widget_action(psre_m038_container_id_t container, psre_m038_wi
     ++widget_action_count;
 }
 
-static const char *app_titles[PSRE_M035_APP_COUNT] = {"PSRE Recovery Manager", "System Information",
-                                                      "USB Device Manager",    "PSRE Settings",
-                                                      "PSRE File Explorer",    "PSRE Terminal"};
+static const char *app_titles[PSRE_M035_APP_COUNT] = {
+    "PSRE Recovery Manager", "System Information", "USB Device Manager", "PSRE Settings",
+    "PSRE File Explorer",    "PSRE Terminal",      "PSRE Malware Scan"};
 static const char *app_contents[PSRE_M035_APP_COUNT] = {
     "", /* Recovery Manager: M041 owns the whole body (path box, labels, buttons). Window body text would be
            painted underneath those widgets and show through their transparent backgrounds. */
@@ -55,7 +56,8 @@ static const char *app_contents[PSRE_M035_APP_COUNT] = {
     "PSRE SETTINGS\n\nDisplay: Limine framebuffer\nTheme: Dark blue\nInput: USB HID via M030\nWindow system: "
     "M034\nApplication Framework: M036\n\nConfiguration persistence: planned",
     "", /* File Explorer: M042 owns the whole body (see the Recovery Manager entry above). */
-    ""};
+    "",
+    ""}; /* Malware Scan: M074 owns the whole body */
 
 static psre_m032_color_t color(uint8_t r, uint8_t g, uint8_t b) {
     psre_m032_color_t c = {r, g, b};
@@ -141,6 +143,8 @@ static psre_m032_color_t kind_color(uint8_t kind) {
             return color(135, 105, 225); /* settings: purple */
         case 4:
             return color(44, 50, 66); /* terminal: slate  */
+        case 6:
+            return color(196, 58, 72); /* malware scan: red */
         default:
             return color(240, 190, 60); /* files:    yellow */
     }
@@ -226,6 +230,16 @@ static bool draw_glyph(uint8_t kind, int32_t x, int32_t y, int32_t size) {
             ok = psre_m032_draw_line(x0, ym + dy + i, x1, ym + i, g) && ok;
         }
         ok = psre_m062_fill(x + P(52), y + P(62), P(22), t < 2 ? 2 : t, g) && ok;
+    } else if (kind == 6) { /* shield with a check mark */
+        int32_t sx = x + P(24), sy = y + P(16), sw = P(52), top = P(28);
+        ok = psre_m062_blend(sx + 1, sy + 2, sw, P(62), shade, 60) && ok;
+        ok = psre_m062_fill(sx, sy, sw, top, white) && ok;
+        ok = psre_m032_fill_triangle(sx, sy + top, sx + sw, sy + top, sx + sw / 2, sy + P(66), white) && ok;
+        psre_m032_color_t red = color(196, 58, 72);
+        for (int32_t i = 0; i < (t < 2 ? 2 : t + 1); ++i) {
+            ok = psre_m032_draw_line(x + P(37), y + P(42) + i, x + P(47), y + P(52) + i, red) && ok;
+            ok = psre_m032_draw_line(x + P(47), y + P(52) + i, x + P(64), y + P(32) + i, red) && ok;
+        }
     } else { /* folder */
         ok = psre_m062_blend(x + P(16), y + P(34), P(70), P(44), shade, 80) && ok;
         ok = psre_m062_round_gradient(x + P(15), y + P(24), P(32), P(18), P(4), PSRE_M062_CORNER_TOP,
@@ -489,6 +503,9 @@ bool psre_m035_draw_desktop(void) {
         if (h > 340u) {
             ok = draw_icon(24, 288, "Terminal", 4) && ok;
         }
+        if (h > 420u) {
+            ok = draw_icon(24, 366, "Malware Scan", 6) && ok;
+        }
     }
     return ok;
 }
@@ -522,6 +539,8 @@ static bool draw_taskbar_and_menu(void) {
     ok = draw_glyph(2, 146, y + 4, 22) && ok;
     ok = psre_m062_tile(172, y + 4, 22, kind_color(4)) && ok;
     ok = draw_glyph(4, 172, y + 4, 22) && ok;
+    ok = psre_m062_tile(198, y + 4, 22, kind_color(6)) && ok;
+    ok = draw_glyph(6, 198, y + 4, 22) && ok;
     /* clock in a sunken tray: time on top, date below (like the Windows notification area) */
     clock_view_t clock;
     read_clock(&clock);
@@ -555,10 +574,10 @@ static bool draw_taskbar_and_menu(void) {
         ok = psre_m062_round_blend(10, menu_y + 2, MENU_WIDTH - 4, (mh - 4) / 3, 6, PSRE_M062_CORNER_TOP,
                                    color(255, 255, 255), 16) &&
              ok;
-        static const char *labels[MENU_ITEMS] = {"Recovery Manager",   "System Information",
-                                                 "USB Device Manager", "Settings",
-                                                 "File Explorer",      "Terminal"};
-        static const uint8_t kinds[MENU_ITEMS] = {0, 1, 2, 3, 5, 4};
+        static const char *labels[MENU_ITEMS] = {
+            "Recovery Manager", "System Information", "USB Device Manager", "Settings",
+            "File Explorer",    "Terminal",           "Malware Scan"};
+        static const uint8_t kinds[MENU_ITEMS] = {0, 1, 2, 3, 5, 4, 6};
         for (uint8_t i = 0; i < MENU_ITEMS; ++i) {
             int32_t row_y = menu_y + 4 + (int32_t)i * MENU_ROW_HEIGHT;
             if (i == status.selected_menu_item) {
@@ -598,6 +617,7 @@ static bool shell_window_content(psre_m034_window_id_t window) {
     ok = psre_m040_render_window(window) && ok;
     ok = psre_m061_render_window(window) && ok;
     ok = psre_m042_render_window(window) && ok; /* File Explorer is custom drawn */
+    ok = psre_m074_render_window(window) && ok; /* so is the Malware Scan window */
     return ok;
 }
 
@@ -633,6 +653,7 @@ static void shell_input_callback(const psre_input_event_t *event, void *context)
     if (!shell_handled) {
         bool advanced_handled = psre_m040_handle_event(event);
         (void)psre_m042_handle_event(event);
+        (void)psre_m074_handle_event(event);
         if (!advanced_handled && !psre_m038_handle_event(event)) {
             (void)psre_m037_handle_event(event);
         }
@@ -744,6 +765,13 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
             wh = fh;
         }
     }
+    if (app == PSRE_M035_APP_MALWARE_SCAN) {
+        int32_t mw, mh;
+        if (psre_m074_preferred_window_size(sw, sh, (int32_t)sh - TASKBAR_HEIGHT - 20, &mw, &mh)) {
+            ww = mw;
+            wh = mh;
+        }
+    }
     if (ww < 96) {
         ww = 96;
     }
@@ -774,7 +802,8 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
     psre_m034_window_info_t app_window;
     psre_m038_container_info_t container_info;
     if (app != PSRE_M035_APP_RECOVERY && app != PSRE_M035_APP_FILE_EXPLORER &&
-        psre_m038_get_container(app_containers[app], &container_info) && container_info.widget_count == 0u) {
+        app != PSRE_M035_APP_MALWARE_SCAN && psre_m038_get_container(app_containers[app], &container_info) &&
+        container_info.widget_count == 0u) {
         psre_m036_app_info_t app_info;
         if (psre_m036_get_app(app_ids[app], &app_info) &&
             psre_m034_get_window(app_info.window, &app_window) && app_window.width >= 360 &&
@@ -795,6 +824,13 @@ bool psre_m035_launch_app(psre_m035_app_t app) {
     }
     if (app == PSRE_M035_APP_RECOVERY && !psre_m041_initialize(app_containers[app])) {
         serial_write("[M035] Recovery Manager GUI failed to initialize; window closed.\n");
+        (void)psre_m036_stop(app_ids[app]);
+        (void)psre_m038_destroy_container(app_containers[app]);
+        app_containers[app] = PSRE_M038_INVALID_CONTAINER;
+        return false;
+    }
+    if (app == PSRE_M035_APP_MALWARE_SCAN && !psre_m074_initialize(app_containers[app])) {
+        serial_write("[M035] Malware Scan window failed to initialize; window closed.\n");
         (void)psre_m036_stop(app_ids[app]);
         (void)psre_m038_destroy_container(app_containers[app]);
         app_containers[app] = PSRE_M038_INVALID_CONTAINER;
@@ -928,6 +964,9 @@ bool psre_m035_handle_event(const psre_input_event_t *event) {
         if (on_desktop && screen_height() > 340u && point_in(x, y, 24, 288, 68, 68)) {
             return psre_m035_launch_app(PSRE_M035_APP_TERMINAL);
         }
+        if (on_desktop && screen_height() > 420u && point_in(x, y, 24, 366, 68, 68)) {
+            return psre_m035_launch_app(PSRE_M035_APP_MALWARE_SCAN);
+        }
         if (point_in(x, y, 94, task_y + 4, 22, 22)) {
             return psre_m035_launch_app(PSRE_M035_APP_RECOVERY);
         }
@@ -939,6 +978,9 @@ bool psre_m035_handle_event(const psre_input_event_t *event) {
         }
         if (point_in(x, y, 172, task_y + 4, 22, 22)) {
             return psre_m035_launch_app(PSRE_M035_APP_TERMINAL);
+        }
+        if (point_in(x, y, 198, task_y + 4, 22, 22)) {
+            return psre_m035_launch_app(PSRE_M035_APP_MALWARE_SCAN);
         }
         (void)psre_m034_render();
     }

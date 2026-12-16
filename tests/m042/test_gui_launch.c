@@ -22,6 +22,7 @@
 #include <psre/m067/diag.h>
 #include <psre/m030/input.h>
 #include <psre/limine.h>
+#include <psre/m050/event_loop.h>
 #include <psre/serial.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,6 +200,9 @@ static void push(psre_input_event_type_t type, uint8_t buttons) {
     e.device = PSRE_INPUT_DEVICE_MOUSE;
     e.code = 1u;
     e.buttons = buttons;
+    if (script_head == script_tail) {
+        script_head = script_tail = 0; /* all delivered: reuse the queue */
+    }
     script[script_tail++] = e;
 }
 
@@ -343,6 +347,37 @@ bool psre_m009_queue_export(void) {
     return false;
 }
 
+/* ---- Malware Scan (M073/M074) support: the scanner runs on a sample drive served by tests/m073/fakefs.c */
+#include <psre/m073/scan.h>
+#include <psre/m074/scan_app.h>
+void fakefs_set_root(const char *dir);
+
+void *psre_m073_alloc(uint64_t bytes) {
+    return malloc(bytes);
+}
+
+void psre_m073_free(void *block, uint64_t bytes) {
+    (void)bytes;
+    free(block);
+}
+
+void psre_scan_schedule(void) {
+}
+
+bool psre_m050_register(psre_m050_task_fn fn, void *context, uint32_t period, psre_m050_task_id_t *id) {
+    (void)fn;
+    (void)context;
+    (void)period;
+    *id = 0;
+    return true;
+}
+
+static void key(uint8_t code, char ch) {
+    psre_input_event_t e = {
+        .type = PSRE_INPUT_KEY_DOWN, .device = PSRE_INPUT_DEVICE_KEYBOARD, .code = code, .character = ch};
+    (void)psre_m074_handle_event(&e);
+}
+
 static void click_at(int x, int y) {
     psre_m034_status_t *wm = (psre_m034_status_t *)psre_m034_get_status();
     wm->cursor_x = x;
@@ -450,7 +485,7 @@ int main(int argc, char **argv) {
 
     click_at(40, H - 15); /* the PSRE button */
     CHECK(psre_m035_get_status()->start_menu_open);
-    int menu_y = H - 30 - 30 * 6 - 8;
+    int menu_y = H - 30 - 30 * 7 - 8; /* 7 menu rows */
     if (menu_y < 4) {
         menu_y = 4;
     }
@@ -532,6 +567,64 @@ int main(int argc, char **argv) {
         CHECK(psre_m038_get_client_size(ex->container, &cw, &chh) && layout_ok(&L, cw, chh));
         CHECK(psre_m035_render());
         CHECK(ex->scroll + ex->visible_rows >= ex->item_count || ex->visible_rows == L.visible_rows);
+    }
+
+    /* Malware Scan: opens from the 7th Start menu row, runs a quick scan, lists the findings */
+    if (getenv("PSRE_SCAN_DRIVE")) {
+        fakefs_set_root(getenv("PSRE_SCAN_DRIVE"));
+        click_at(40, H - 15);
+        CHECK(psre_m035_get_status()->start_menu_open);
+        click_at(60, menu_y + 4 + 30 * 6 + 15);
+        const psre_m074_status_t *ms = psre_m074_get_status();
+        CHECK(ms->initialized && psre_m034_get_status()->window_count == 2u);
+        psre_m038_container_info_t mci;
+        psre_m034_window_info_t mw;
+        CHECK(psre_m038_get_container(ms->container, &mci) && psre_m034_get_window(mci.window, &mw));
+        CHECK(mw.text[0] == 0 && mw.focused);
+        CHECK(mw.x >= 0 && mw.y >= 0 && mw.x + mw.width <= W && mw.y + mw.height <= H - 30);
+        CHECK(psre_m035_render());
+        dump(vram, W, H, "scan-ready");
+        int32_t box[4];
+        CHECK(psre_m074_get_box(PSRE_M074_BOX_QUICK, box));
+        CHECK(box[0] >= mw.x && box[1] >= mw.y && box[0] + box[2] <= mw.x + mw.width);
+        click_at(box[0] + box[2] / 2, box[1] + box[3] / 2); /* Quick scan */
+        CHECK(psre_scan_busy());
+        CHECK(psre_m035_render()); /* paints while scanning */
+        for (int guard = 0; psre_scan_step(5) && guard < 100000; ++guard) {
+        }
+        CHECK(psre_scan_get_status()->state == PSRE_SCAN_DONE);
+        CHECK(psre_scan_get_status()->by_severity[PSRE_SEV_HIGH] >= 9u);
+        uint32_t important = psre_m074_visible_count();
+        CHECK(important >= 15u);
+        key(0x51, 0); /* Down: select the first finding */
+        CHECK(ms->selected == 0u);
+        CHECK(psre_m035_render());
+        dump(vram, W, H, "scan-results");
+        /* "Show low and info findings" lists more */
+        CHECK(psre_m074_get_box(PSRE_M074_BOX_LIST, box) && box[3] >= 3 * 20); /* at least 3 rows */
+        CHECK(psre_m074_get_box(PSRE_M074_BOX_SHOW_ALL, box) && box[1] + box[3] <= mw.y + mw.height);
+        click_at(box[0] + 4, box[1] + box[3] / 2);
+        CHECK(ms->show_all && psre_m074_visible_count() > important);
+        /* typing a folder and pressing Enter scans it */
+        CHECK(psre_m074_get_box(PSRE_M074_BOX_FOLDER, box) && box[0] + box[2] <= mw.x + mw.width);
+        click_at(box[0] + box[2] - 20, box[1] + box[3] / 2);
+        CHECK(ms->folder_focus);
+        for (int i = 0; i < 40; ++i) {
+            key(0x2A, 0); /* Backspace */
+        }
+        const char *dl = "C:\\Users\\bob\\Downloads";
+        for (const char *c = dl; *c; ++c) {
+            key(0x04, *c);
+        }
+        CHECK(strcmp(ms->folder, dl) == 0);
+        key(0x28, 0); /* Enter */
+        for (int guard = 0; psre_scan_step(5) && guard < 100000; ++guard) {
+        }
+        CHECK(psre_scan_get_status()->mode == PSRE_SCAN_FOLDER && psre_scan_finding_count() == 5u);
+        CHECK(psre_m035_render());
+        dump(vram, W, H, "scan-folder");
+        printf("  %dx%d -> Malware Scan window %dx%d, %u findings listed\n", W, H, mw.width, mw.height,
+               (unsigned)important);
     }
 
     printf("M042 GUI launch %dx%d: PASS (File Explorer opens from the PSRE menu)\n", W, H);

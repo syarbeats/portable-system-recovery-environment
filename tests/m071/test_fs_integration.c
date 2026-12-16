@@ -12,6 +12,7 @@
 #include <psre/m005/storage.h>
 #include <psre/m006/fs.h>
 #include <psre/m047/block.h>
+#include <psre/m070/ahci.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,19 @@ bool psre_ata_read_sector(uint8_t index, uint64_t lba, void *buffer) {
         return false;
     }
     memcpy(buffer, ata[index].data + lba * 512u, 512u);
+    return true;
+}
+
+/* Slots 4+ are SATA disks on AHCI: their file data comes through multi-sector reads. */
+static unsigned ahci_reads;
+
+bool psre_ahci_read_sectors(uint8_t index, uint64_t lba, uint32_t count, void *buffer) {
+    ++ahci_reads;
+    if (index >= PSRE_STORAGE_MAX_DEVICES || !devices[index].present || !count ||
+        count > PSRE_AHCI_MAX_READ_SECTORS || lba + count > ata[index].sectors) {
+        return false;
+    }
+    memcpy(buffer, ata[index].data + lba * 512u, (size_t)count * 512u);
     return true;
 }
 
@@ -152,6 +166,8 @@ static void attach(int slot, uint64_t sectors) {
     ata[slot].data = calloc(sectors, 512);
     devices[slot].present = true;
     devices[slot].sectors = sectors;
+    devices[slot].transport = slot >= 4 ? PSRE_STORAGE_TRANSPORT_AHCI : PSRE_STORAGE_TRANSPORT_ATA_PIO;
+    devices[slot].backend_index = slot;
 }
 
 static void detach_all(void) {
@@ -206,6 +222,111 @@ static void verify_manifest_crcs(const char *manifest, const char *label) {
     fclose(f);
     printf("%s: crc32 of %d files through the shell layer, %d mismatches\n", label, files, bad);
     CHECK(files > 0 && bad == 0);
+}
+
+/* ---- the node API used by the M073 malware scanner: walk every folder by reference, read every file in
+   odd-sized chunks (with a seek back to the start on the way), and compare the CRC32 with the manifest. */
+typedef struct {
+    psre_fs_node_t *items;
+    size_t n, cap;
+} node_list_t;
+
+static bool collect_node(void *ctx, const psre_fs_node_t *n) {
+    node_list_t *l = ctx;
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->items = realloc(l->items, l->cap * sizeof(*l->items));
+    }
+    l->items[l->n++] = *n;
+    return true;
+}
+
+static uint32_t crc_update(uint32_t crc, const uint8_t *d, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        crc ^= d[i];
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t) - (int32_t)(crc & 1u));
+        }
+    }
+    return crc;
+}
+
+static int node_files, node_bad;
+
+static void node_walk(uint64_t ref, const char *path, FILE *manifest_text, char **lines, size_t line_count) {
+    node_list_t l = {0};
+    CHECK(psre_fs_list_ref(ref, collect_node, &l));
+    static uint8_t buf[200000];
+    static const uint32_t chunks[] = {777u, 4096u * 3u + 5u, 65536u, 512u, 131072u};
+    for (size_t i = 0; i < l.n; ++i) {
+        char child[1024];
+        snprintf(child, sizeof child, "%s/%s", strcmp(path, "/") ? path : "", l.items[i].name);
+        if (l.items[i].directory) {
+            node_walk(l.items[i].ref, child, manifest_text, lines, line_count);
+            continue;
+        }
+        if (l.items[i].name_truncated) {
+            continue;
+        }
+        psre_fs_file_t f;
+        CHECK(psre_fs_open_ref(l.items[i].ref, l.items[i].size, &f));
+        uint32_t crc = 0xFFFFFFFFu, got = 0, k = 0;
+        bool ok = true, sought = false;
+        for (;;) {
+            if (!psre_fs_read(&f, buf, chunks[k++ % 5u], &got)) {
+                ok = false;
+                break;
+            }
+            if (!got) {
+                break;
+            }
+            if (!sought && f.pos > 70000u) { /* re-read from the start once: seeking backwards must work */
+                sought = true;
+                crc = 0xFFFFFFFFu;
+                CHECK(psre_fs_seek(&f, 0));
+                continue;
+            }
+            crc = crc_update(crc, buf, got);
+        }
+        char want[1100];
+        snprintf(want, sizeof want, "F %s %llu %08X", child, (unsigned long long)l.items[i].size,
+                 crc ^ 0xFFFFFFFFu);
+        bool found = false;
+        for (size_t m = 0; m < line_count && !found; ++m) {
+            found = strcmp(lines[m], want) == 0;
+        }
+        if (!ok || !found) {
+            if (node_bad++ < 5) {
+                fprintf(stderr, "node api: %s %s\n", ok ? "no manifest line" : "read failed", want);
+            }
+        }
+        ++node_files;
+    }
+    (void)manifest_text;
+    free(l.items);
+}
+
+static void verify_node_api(const char *manifest, const char *label) {
+    FILE *f = fopen(manifest, "r");
+    CHECK(f != NULL);
+    char **lines = NULL, line[1100];
+    size_t count = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        if (line[0] == 'F') {
+            lines = realloc(lines, (count + 1) * sizeof(char *));
+            lines[count++] = strdup(line);
+        }
+    }
+    fclose(f);
+    node_files = node_bad = 0;
+    node_walk(psre_fs_root_ref(), "/", NULL, lines, count);
+    printf("%s: node API read %d files, %d mismatches\n", label, node_files, node_bad);
+    CHECK(node_files > 0 && node_bad == 0);
+    for (size_t i = 0; i < count; ++i) {
+        free(lines[i]);
+    }
+    free(lines);
 }
 
 /* ---- the scenarios ----------------------------------------------------------------------------------------
@@ -307,6 +428,7 @@ static void gpt_windows_layout(const char *manifest_4k) {
     psre_m008_clear();
 
     verify_manifest_crcs(manifest_4k, "GPT / NTFS 4k");
+    verify_node_api(manifest_4k, "GPT / NTFS 4k");
 
     /* Switch to the EFI System Partition (FAT32) and back. */
     clear_output();
@@ -316,6 +438,29 @@ static void gpt_windows_layout(const char *manifest_4k) {
           find_entry(entries, count, "BOOT.TXT", &hit));
     clear_output();
     CHECK(psre_m007_crc32("/EFI/BOOT.TXT") && strstr(out, "CRC32: 0x"));
+    {
+        /* node API on FAT32: list the root, read BOOT.TXT ("EFI boot files\n") in small pieces */
+        node_list_t root = {0};
+        CHECK(psre_fs_list_ref(psre_fs_root_ref(), collect_node, &root));
+        bool seen = false;
+        for (size_t i = 0; i < root.n; ++i) {
+            if (strcmp(root.items[i].name, "BOOT.TXT") == 0) {
+                psre_fs_file_t file;
+                char text[32] = {0};
+                uint32_t got = 0, total_got = 0;
+                CHECK(psre_fs_open_ref(root.items[i].ref, root.items[i].size, &file));
+                while (psre_fs_read(&file, text + total_got, 4, &got) && got) {
+                    total_got += got;
+                }
+                CHECK(total_got == 15u && strcmp(text, "EFI boot files\n") == 0);
+                CHECK(psre_fs_seek(&file, 4) && psre_fs_read(&file, text, 4, &got) && got == 4 &&
+                      memcmp(text, "boot", 4) == 0);
+                seen = true;
+            }
+        }
+        CHECK(seen && psre_fs_mounted_type() == 1u);
+        free(root.items);
+    }
     CHECK(psre_m007_change_dir("/EFI") && strcmp(psre_m007_get_cwd(), "/EFI") == 0);
     clear_output();
     CHECK(psre_fs_mount_volume_number(1) && strstr(out, "label 'PSRE-NTFS-64k'"));
@@ -348,6 +493,7 @@ static void mbr_logical_layout(const char *manifest_64k) {
     CHECK(psre_fs_mount_volume_number(2) && strstr(out, where));
     CHECK(strcmp(psre_fs_mounted_type_name(), "NTFS") == 0);
     verify_manifest_crcs(manifest_64k, "MBR logical / NTFS 64k");
+    verify_node_api(manifest_64k, "MBR logical / NTFS 64k (IDE)");
     detach_all();
 }
 
@@ -376,8 +522,56 @@ static void nothing_mountable(void) {
     detach_all();
 }
 
+/* FAT32 whole-disk volume on a SATA (AHCI) disk with BIG.BIN: read through the node API, CRC must match. */
+static void fat_node_api(const char *image, const char *crc_hex) {
+    size_t size = 0;
+    uint8_t *img = load(image, &size);
+    attach(4, size / 512u);
+    memcpy(ata[4].data, img, size);
+    free(img);
+    clear_output();
+    CHECK(psre_fat32_mount_first() && psre_fs_mounted_type() == 1u);
+    node_list_t root = {0};
+    CHECK(psre_fs_list_ref(psre_fs_root_ref(), collect_node, &root));
+    bool seen = false;
+    for (size_t i = 0; i < root.n; ++i) {
+        if (strcmp(root.items[i].name, "BIG.BIN") != 0) {
+            continue;
+        }
+        seen = true;
+        static uint8_t buf[70000];
+        static const uint32_t chunks[] = {1000u, 512u, 65536u, 4096u, 3u, 9000u};
+        for (int pass = 0; pass < 2;
+             ++pass) { /* pass 1: after reading to the end, seek back and read again */
+            psre_fs_file_t f;
+            CHECK(psre_fs_open_ref(root.items[i].ref, root.items[i].size, &f));
+            if (pass == 1) {
+                uint32_t got = 0;
+                while (psre_fs_read(&f, buf, 65536u, &got) && got) {
+                }
+                CHECK(psre_fs_seek(&f, 0));
+            }
+            uint32_t crc = 0xFFFFFFFFu, got = 0, k = 0;
+            uint64_t total = 0;
+            while (psre_fs_read(&f, buf, chunks[k++ % 6u], &got) && got) {
+                crc = crc_update(crc, buf, got);
+                total += got;
+            }
+            char hex[16];
+            snprintf(hex, sizeof hex, "%08X", crc ^ 0xFFFFFFFFu);
+            CHECK(total == 300001u && strcmp(hex, crc_hex) == 0);
+        }
+    }
+    CHECK(seen);
+    free(root.items);
+    printf("FAT32 (4 KiB clusters, AHCI): node API read BIG.BIN, CRC32 %s matches\n", crc_hex);
+    detach_all();
+}
+
 int main(int argc, char **argv) {
-    if (argc != 6) {
+    if (argc == 8) {
+        argc = 6; /* the optional FAT32 test runs at the end */
+    } else if (argc != 6) {
         fprintf(stderr, "usage: %s NTFS_4K NTFS_64K FAT32 MANIFEST_4K MANIFEST_64K\n", argv[0]);
         return 2;
     }
@@ -388,6 +582,14 @@ int main(int argc, char **argv) {
     mbr_logical_layout(argv[5]);
     usb_whole_disk();
     nothing_mountable();
+    if (argv[6] && argv[7]) {
+        fat_node_api(argv[6], argv[7]);
+    }
+    if (!ahci_reads) {
+        printf("FAIL: the SATA disk's file data never used AHCI multi-sector reads\n");
+        ++failures;
+    }
+    printf("AHCI multi-sector reads: %u\n", ahci_reads);
     printf("M071 integration: %s\n", failures ? "FAILED" : "passed");
     return failures ? 1 : 0;
 }

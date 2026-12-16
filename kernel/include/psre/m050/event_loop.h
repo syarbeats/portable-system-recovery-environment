@@ -2,7 +2,7 @@
 #define PSRE_M050_EVENT_LOOP_H
 #include <stdbool.h>
 #include <stdint.h>
-#define PSRE_M050_MAX_TASKS 8u
+#define PSRE_M050_MAX_TASKS 12u
 typedef void (*psre_m050_task_fn)(void *context);
 typedef uint8_t psre_m050_task_id_t;
 
