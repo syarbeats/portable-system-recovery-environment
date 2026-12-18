@@ -1,6 +1,7 @@
 #include <psre/m045/bulk.h>
 #include <psre/m018/usb_enumerate.h>
 #include <psre/m015/xhci_init.h>
+#include <psre/m022/interrupt.h>
 #include <psre/m003/pit.h>
 #include <psre/serial.h>
 #include <stdint.h>
@@ -50,6 +51,7 @@ static bool wait_command(uint8_t slot, uint32_t timeout) {
             if (type == 33u && s == slot) {
                 return ((ev.status >> 24) & 0xffu) == 1u;
             }
+            psre_m022_handle_event(&ev); /* a keyboard/mouse report: hand it on, do not drop it */
         }
         if (psre_pit_ticks() - start >= timeout) {
             break;
@@ -72,6 +74,9 @@ static bool wait_transfer(endpoint_t *e, uint32_t timeout, uint32_t *residual) {
                 *residual = ev.status & 0x00ffffffu;
                 return e->status.completion_code == 1u;
             }
+            /* Not ours: most likely a keyboard or mouse report. Dropping it lost key releases, and a held
+               Ctrl+V then repeated for ever. */
+            psre_m022_handle_event(&ev);
         }
         if (psre_pit_ticks() - start >= timeout) {
             break;
@@ -143,11 +148,26 @@ bool psre_m045_configure_bulk_endpoint(uint8_t address, uint16_t mps) {
     return true;
 }
 
+/* Next TRB slot. The last TRB of the ring is a Link TRB back to the start: when the producer reaches it, the
+   Link TRB gets the current cycle bit (so the controller follows it) and the cycle flips for the next lap.
+   Without this the ring ran out after 255 transfers and the stick stopped answering. */
+static void advance(endpoint_t *e) {
+    if (++e->enqueue < TRBS - 1u) {
+        return;
+    }
+    trb_t *ring = (trb_t *)(e->dma_virt + PAGE);
+    ring[TRBS - 1u].parameter = e->ring_phys;
+    ring[TRBS - 1u].control = (LINK_TYPE << 10) | (1u << 1) | e->cycle; /* bit 1: toggle cycle */
+    __asm__ volatile("mfence" ::: "memory");
+    e->cycle ^= 1u;
+    e->enqueue = 0;
+}
+
 bool psre_m045_bulk_transfer(uint8_t address, void *buffer, uint32_t length, uint32_t timeout,
                              uint32_t *actual) {
     endpoint_t *e = find(address);
     if (!e || !e->status.configured || !buffer || !length || length > PSRE_M045_MAX_TRANSFER || !timeout ||
-        !actual || e->status.pending || e->enqueue >= TRBS - 1u) {
+        !actual || e->status.pending) {
         return false;
     }
     uint8_t *dma = e->dma_virt + 2u * PAGE;
@@ -173,6 +193,7 @@ bool psre_m045_bulk_transfer(uint8_t address, void *buffer, uint32_t length, uin
     uint32_t residual = length;
     bool ok = wait_transfer(e, timeout, &residual);
     e->status.pending = false;
+    advance(e); /* the controller has taken this TRB (finished, or failed with an event) */
     if (!ok || residual > length) {
         ++e->status.errors;
         ++aggregate.errors;
@@ -189,8 +210,17 @@ bool psre_m045_bulk_transfer(uint8_t address, void *buffer, uint32_t length, uin
     aggregate.last_residual = residual;
     ++e->status.transfers;
     ++aggregate.transfers;
-    ++e->enqueue;
     return true;
+}
+
+void psre_m045_forget_slot(uint8_t slot_id) {
+    uint8_t kept = 0;
+    for (uint8_t i = 0; i < count; ++i) {
+        if (eps[i].status.slot_id != slot_id) {
+            eps[kept++] = eps[i];
+        }
+    }
+    count = kept; /* the forgotten rings' DMA pages (12 KiB each) are not reused */
 }
 
 const psre_m045_endpoint_status_t *psre_m045_get_endpoint_status(uint8_t a) {

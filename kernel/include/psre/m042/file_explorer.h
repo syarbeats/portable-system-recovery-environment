@@ -5,7 +5,7 @@
  *
  *   +--------------------------------------------------------------------------------------+
  *   | <  >  ^  (R)   [ This PC > Local Disk (C:) > Documents        ]  [ Search Documents ] |  toolbar
- *   | [Open] [Recover] [Add to queue] [Export] [Clear queue] [Properties]                   |  command bar
+ *   | [New folder] [Copy] [Paste] [Delete] | [Open] [Recover] [Add to queue] [Export] ...     |  command bar
  *   |--------------------+-----------------------------------------------------------------|
  *   | This PC            | Name                          Type                 Size       |  header
  *   |   Local Disk (C:)  | [] Documents                  File folder                     |
@@ -16,14 +16,18 @@
  *   +--------------------------------------------------------------------------------------+
  *
  * The window is custom drawn (like the terminal): psre_m042_render_window() paints it in stacking order and
- * psre_m042_handle_event() handles mouse and keyboard while the window has the focus. Everything is
+ * psre_m042_handle_event() handles mouse and keyboard while the window has the focus. The PC's disks are
  * read-only: "Recover to RAM" and "Add to queue" copy file data into RAM, never to the source disk.
+ * Copy and Paste (M076) copy files and folders from any drive onto a USB stick formatted FAT32, the only
+ * kind of drive PSRE writes to; New folder and Delete also work on such a stick only. A paste runs in the
+ * background with a progress panel (Esc or Cancel stops it).
  *
- * Mouse: click selects, double-click opens, right-click opens a context menu, wheel and scroll bar scroll,
- * column headers sort, address-bar segments navigate, a click on the address bar's empty part edits the path.
- * Keys: arrows/Home/End/PgUp/PgDn select, Enter opens, Backspace or Alt+Up goes up, Alt+Left/Right go back
- * and forward, F5 refreshes, Ctrl+L/F4 edit the address, Ctrl+F/F3 search, Esc cancels, letters jump to a
- * name.
+ * Mouse: click selects (Ctrl+click adds or removes one item, Shift+click selects a range), double-click
+ * opens, right-click opens a context menu, wheel and scroll bar scroll, column headers sort, address-bar
+ * segments navigate, a click on the address bar's empty part edits the path. Keys: arrows/Home/End/PgUp/PgDn
+ * select, Enter opens, Backspace or Alt+Up goes up, Alt+Left/Right go back and forward, F5 refreshes,
+ * Ctrl+L/F4 edit the address, Ctrl+F/F3 search, Esc cancels, letters jump to a name, Ctrl+A selects all,
+ * Ctrl+C copies, Ctrl+V pastes, Ctrl+Shift+N makes a new folder, Delete deletes (after a confirmation).
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -33,7 +37,7 @@
 
 #define PSRE_M042_MAX_ITEMS  4096u /* directory entries kept per folder (more are counted, not listed) */
 #define PSRE_M042_HISTORY    16u
-#define PSRE_M042_COMMANDS   6u
+#define PSRE_M042_COMMANDS   10u
 #define PSRE_M042_FILTER_MAX 40u
 
 typedef enum {
@@ -54,7 +58,11 @@ typedef enum {
     PSRE_M042_CMD_QUEUE_ADD,
     PSRE_M042_CMD_QUEUE_EXPORT,
     PSRE_M042_CMD_QUEUE_CLEAR,
-    PSRE_M042_CMD_PROPERTIES
+    PSRE_M042_CMD_PROPERTIES,
+    PSRE_M042_CMD_NEW_FOLDER, /* the four below: shown first in the command bar */
+    PSRE_M042_CMD_COPY,
+    PSRE_M042_CMD_PASTE,
+    PSRE_M042_CMD_DELETE
 } psre_m042_command_t;
 
 typedef struct {
@@ -66,6 +74,8 @@ typedef struct {
     psre_m042_rect_t toolbar, back, forward, up, refresh, address, search;
     psre_m042_rect_t command_bar, commands[PSRE_M042_COMMANDS];
     bool command_labels; /* false when the window is too narrow: icon-only commands */
+    bool command_label[PSRE_M042_COMMANDS];                      /* per command: label shown */
+    psre_m042_rect_t dialog, dialog_ok, dialog_cancel, name_box; /* delete / paste panel, new-folder name */
     psre_m042_rect_t nav, list, header, rows, scrollbar, status;
     int32_t row_height, nav_item_height, column_type_x, column_size_x,
         column_end_x; /* columns end at column_end_x */
@@ -92,6 +102,12 @@ typedef struct {
     psre_m042_sort_t sort_column;
     bool sort_descending;
     bool editing_address, search_focused, menu_open;
+    bool naming_folder;      /* typing the name of a new folder */
+    bool confirm_delete;     /* "Delete N items?" is shown */
+    bool pasting;            /* a paste started here is running (progress panel) */
+    uint32_t selected_count; /* items selected (Ctrl/Shift+click, Ctrl+A) */
+    uint32_t copy_operations, paste_operations, delete_operations, folders_created;
+    char new_folder_name[PSRE_FS_NAME_MAX];
     char path[PSRE_FS_MAX_PATH];
     char filter[PSRE_M042_FILTER_MAX];
     char notice[112];      /* last message (errors, results of commands) */
@@ -120,6 +136,10 @@ bool psre_m042_up(void);
 /* Items in the visible list. */
 bool psre_m042_get_item(uint32_t index, psre_m042_item_t *out);
 bool psre_m042_select(uint32_t index);
+bool psre_m042_select_toggle(uint32_t index); /* Ctrl+click */
+bool psre_m042_select_range(uint32_t index);  /* Shift+click: from the last plainly clicked item */
+bool psre_m042_select_all(void);
+bool psre_m042_is_selected(uint32_t index);
 bool psre_m042_sort(psre_m042_sort_t column, bool descending);
 bool psre_m042_set_filter(const char *text);
 /* Commands on the selected item. */
@@ -127,6 +147,12 @@ bool psre_m042_open_selected(void);
 bool psre_m042_stage_selected(void);
 bool psre_m042_queue_selected(void);
 bool psre_m042_run_command(psre_m042_command_t command);
+/* Copy / paste (M076). Delete and New folder through run_command ask first (confirmation, name box);
+   these do the work at once. */
+bool psre_m042_copy_selected(void);
+bool psre_m042_paste(void);
+bool psre_m042_new_folder(const char *name);
+bool psre_m042_delete_selected(void);
 bool psre_m042_command_enabled(psre_m042_command_t command);
 const psre_m042_status_t *psre_m042_get_status(void);
 void psre_m042_report(void);

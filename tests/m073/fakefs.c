@@ -192,3 +192,28 @@ bool psre_fs_mount_scanned(uint32_t index) {
     return true;
 }
 #endif
+
+/* claim API (same rules as M006) */
+static const char *claim_owner;
+
+bool psre_fs_claim(const char *owner) {
+    if (claim_owner && claim_owner != owner) {
+        return false;
+    }
+    claim_owner = owner;
+    return true;
+}
+
+void psre_fs_release(const char *owner) {
+    if (claim_owner == owner) {
+        claim_owner = 0;
+    }
+}
+
+uint32_t psre_fs_devices_generation(void) {
+    return 0;
+}
+
+const char *psre_fs_claimed_by(void) {
+    return claim_owner;
+}

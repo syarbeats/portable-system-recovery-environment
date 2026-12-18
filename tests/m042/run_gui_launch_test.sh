@@ -12,7 +12,7 @@ cc -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefine
   "$S/m061/terminal.c" "$S/m062/ui3d.c" "$S/m067/diag.c" \
   "$S/m074/scan_app.c" "$S/m073/hash.c" "$S/m073/pe.c" "$S/m073/sigdb.c" "$S/m073/heur.c" "$S/m073/reg.c" \
   "$S/m073/scan.c" -DFAKEFS_NO_VOLUME_API "$ROOT/tests/m073/fakefs.c" \
-  "$ROOT/tests/m042/test_gui_launch.c" -o "$TMP/test_gui_launch"
+  "$ROOT/tests/common/m076_stub.c" "$ROOT/tests/common/m049_storage_stub.c" "$ROOT/tests/m042/test_gui_launch.c" -o "$TMP/test_gui_launch"
 # a sample drive for the Malware Scan window (harmless test files, see tests/m073/make_samples.py)
 PSRE_HIVES=prebuilt python3 "$ROOT/tests/m073/make_samples.py" "$TMP/drive" "$TMP/sigs" > /dev/null
 export PSRE_SCAN_DRIVE="$TMP/drive"

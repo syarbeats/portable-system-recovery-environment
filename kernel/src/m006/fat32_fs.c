@@ -216,6 +216,95 @@ static void format_short_name(const uint8_t *e, char out[14]) {
     out[n] = 0;
 }
 
+/* ---- FAT long names (VFAT LFN) -------------------------------------------------------------------------
+ * Long-name entries come before their 8.3 entry, last part first. They are collected while a directory is
+ * walked and used only if the sequence is complete and its checksum matches the 8.3 entry, as Windows does.
+ * Characters outside ASCII become '?' (the same as for NTFS names). */
+typedef struct {
+    uint16_t units[260];
+    uint8_t checksum;
+    uint8_t expect; /* sequence number the next long-name entry must have (counting down to 1) */
+    bool valid;
+} lfn_t;
+
+static uint8_t short_checksum(const uint8_t *e) {
+    uint8_t sum = 0;
+    for (unsigned i = 0; i < 11; ++i) {
+        sum = (uint8_t)(((sum & 1u) << 7) + (sum >> 1) + e[i]);
+    }
+    return sum;
+}
+
+/* Feeds one directory entry. Returns true if the caller should skip it (a deleted or long-name entry). */
+static bool lfn_skip(lfn_t *l, const uint8_t *e) {
+    if (e[0] == 0xE5) {
+        l->valid = false;
+        return true;
+    }
+    if (e[11] != ATTR_LFN) {
+        return false;
+    }
+    uint8_t seq = e[0] & 0x1Fu;
+    if (e[0] & 0x40u) {
+        l->valid = seq >= 1u && seq <= 20u;
+        l->checksum = e[13];
+        for (unsigned i = 0; i < 260u; ++i) {
+            l->units[i] = 0;
+        }
+    } else if (!l->valid || seq + 1u != l->expect || e[13] != l->checksum) {
+        l->valid = false;
+    }
+    if (l->valid) {
+        static const uint8_t at[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+        for (unsigned i = 0; i < 13u; ++i) {
+            l->units[(seq - 1u) * 13u + i] = rd16(&e[at[i]]);
+        }
+        l->expect = seq;
+    }
+    return true;
+}
+
+/* Name of the 8.3 entry e: its long name when one belongs to it, else the 8.3 name (with the lower-case
+   flags Windows keeps in byte 12). Clears the collected long name. Returns false if the name was cut. */
+static bool entry_name(lfn_t *l, const uint8_t *e, char *out, unsigned cap) {
+    bool whole = true;
+    if (l->valid && l->expect == 1u && l->checksum == short_checksum(e)) {
+        unsigned n = 0;
+        for (unsigned i = 0; i < 260u && l->units[i] && l->units[i] != 0xFFFFu; ++i) {
+            uint16_t u = l->units[i];
+            if (u >= 0xDC00u && u < 0xE000u) {
+                continue; /* low surrogate: its high surrogate already gave a '?' */
+            }
+            if (n + 1u >= cap) {
+                whole = false;
+                break;
+            }
+            out[n++] = (u >= 0x20u && u < 0x7Fu) ? (char)u : '?';
+        }
+        out[n] = 0;
+        l->valid = false;
+        if (n) {
+            return whole;
+        }
+    }
+    l->valid = false;
+    char shortname[14];
+    format_short_name(e, shortname);
+    bool dot = false;
+    unsigned n = 0;
+    for (unsigned i = 0; shortname[i] && n + 1u < cap; ++i) {
+        char c = shortname[i];
+        if (c == '.') {
+            dot = true;
+        } else if (c >= 'A' && c <= 'Z' && (e[12] & (dot ? 0x10u : 0x08u))) {
+            c = (char)(c + 32);
+        }
+        out[n++] = c;
+    }
+    out[n] = 0;
+    return true;
+}
+
 static bool name_equal(const char *a, const char *b) {
     while (*a && *b) {
         char x = *a++, y = *b++;
@@ -541,6 +630,24 @@ bool psre_fs_mount_volume_number(uint32_t number) {
 static psre_volume_t ui_volumes[PSRE_FS_MAX_VOLUMES];
 static uint32_t ui_volume_count;
 
+static uint32_t devices_generation;
+
+void psre_fs_devices_changed(void) {
+    ++devices_generation;
+}
+
+uint32_t psre_fs_devices_generation(void) {
+    return devices_generation;
+}
+
+void psre_fs_usb_removed(void) {
+    ++devices_generation;
+    if (is_mounted && mounted_usb) {
+        reset_mount_state();
+        serial_write("[M047] USB drive removed; it is no longer open.\n");
+    }
+}
+
 static bool is_mounted_volume(const psre_volume_t *v) {
     return is_mounted && mounted_usb == v->usb && (v->usb || mounted.device_index == v->device) &&
            mounted.partition_lba == v->lba;
@@ -601,6 +708,51 @@ uint32_t psre_fs_scan_volumes(psre_fs_volume_info_t *out, uint32_t capacity) {
         }
     }
     return ui_volume_count;
+}
+
+int32_t psre_fs_mounted_index(void) {
+    for (uint32_t i = 0; i < ui_volume_count; ++i) {
+        if (is_mounted_volume(&ui_volumes[i])) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+bool psre_fs_volume_location(uint32_t index, uint64_t *lba, uint64_t *sectors, bool *usb) {
+    if (index >= ui_volume_count) {
+        return false;
+    }
+    if (lba) {
+        *lba = ui_volumes[index].lba;
+    }
+    if (sectors) {
+        *sectors = ui_volumes[index].sectors;
+    }
+    if (usb) {
+        *usb = ui_volumes[index].usb;
+    }
+    return true;
+}
+
+static const char *claim_owner;
+
+bool psre_fs_claim(const char *owner) {
+    if (claim_owner && claim_owner != owner) {
+        return false;
+    }
+    claim_owner = owner;
+    return true;
+}
+
+void psre_fs_release(const char *owner) {
+    if (claim_owner == owner) {
+        claim_owner = 0;
+    }
+}
+
+const char *psre_fs_claimed_by(void) {
+    return claim_owner;
 }
 
 bool psre_fs_mount_scanned(uint32_t index) {
@@ -845,6 +997,8 @@ bool psre_fat32_cat_root(const char *short_name) {
  */
 
 static bool find_entry_in_dir(uint32_t dir_cluster, const char *name, uint8_t out[32]) {
+    static lfn_t lfn;
+    lfn.valid = false;
     uint32_t c = dir_cluster;
     uint64_t max_steps = (uint64_t)max_data_cluster + 1u;
     for (uint64_t guard = 0; guard < max_steps; ++guard) {
@@ -861,12 +1015,17 @@ static bool find_entry_in_dir(uint32_t dir_cluster, const char *name, uint8_t ou
                 if (e[0] == 0x00) {
                     return false;
                 }
-                if (e[0] == 0xE5 || e[11] == ATTR_LFN || (e[11] & ATTR_VOLUME_ID)) {
+                if (lfn_skip(&lfn, e)) {
                     continue;
                 }
-                char short_name[14];
+                if (e[11] & ATTR_VOLUME_ID) {
+                    lfn.valid = false;
+                    continue;
+                }
+                char short_name[14], long_name[PSRE_FS_NAME_MAX];
                 format_short_name(e, short_name);
-                if (name_equal(short_name, name)) {
+                (void)entry_name(&lfn, e, long_name, sizeof(long_name));
+                if (name_equal(short_name, name) || name_equal(long_name, name)) {
                     for (unsigned i = 0; i < 32; ++i) {
                         out[i] = e[i];
                     }
@@ -1214,9 +1373,9 @@ static void print_crc32(uint32_t crc) {
     serial_write("\n");
 }
 
-static void print_entry(uint8_t e[32]) {
-    char name[14];
-    format_short_name(e, name);
+static void print_entry(lfn_t *lfn, uint8_t e[32]) {
+    char name[PSRE_FS_NAME_MAX];
+    (void)entry_name(lfn, e, name, sizeof(name));
     serial_write((e[11] & ATTR_DIRECTORY) ? "DIR  " : "FILE ");
     serial_write(" ");
     write_dec(rd32(&e[28]));
@@ -1349,6 +1508,8 @@ bool psre_m007_list_dir(const char *path) {
         return false;
     }
     uint32_t c = dir;
+    static lfn_t lfn;
+    lfn.valid = false;
     uint64_t max_steps = (uint64_t)max_data_cluster + 1u;
     serial_write("Type  Size       Name\n");
     for (uint64_t guard = 0; guard < max_steps; guard++) {
@@ -1367,10 +1528,14 @@ bool psre_m007_list_dir(const char *path) {
                 if (e[0] == 0x00) {
                     return true;
                 }
-                if (e[0] == 0xE5 || e[11] == ATTR_LFN || (e[11] & ATTR_VOLUME_ID)) {
+                if (lfn_skip(&lfn, e)) {
                     continue;
                 }
-                print_entry(e);
+                if (e[11] & ATTR_VOLUME_ID) {
+                    lfn.valid = false;
+                    continue;
+                }
+                print_entry(&lfn, e);
             }
         }
         uint32_t next = 0;
@@ -1418,6 +1583,8 @@ bool psre_m007_read_dir(const char *path, psre_m007_dir_entry_t *entries, uint32
         return false;
     }
     uint32_t c = dir;
+    static lfn_t lfn;
+    lfn.valid = false;
     uint64_t max_steps = (uint64_t)max_data_cluster + 1u;
     for (uint64_t guard = 0; guard < max_steps; ++guard) {
         uint64_t first;
@@ -1435,12 +1602,16 @@ bool psre_m007_read_dir(const char *path, psre_m007_dir_entry_t *entries, uint32
                 if (e[0] == 0x00) {
                     return true;
                 }
-                if (e[0] == 0xE5 || e[11] == ATTR_LFN || (e[11] & ATTR_VOLUME_ID) || e[0] == '.') {
+                if (lfn_skip(&lfn, e)) {
+                    continue;
+                }
+                if ((e[11] & ATTR_VOLUME_ID) || e[0] == '.') {
+                    lfn.valid = false;
                     continue;
                 }
                 if (*total < capacity) {
                     psre_m007_dir_entry_t *out = &entries[*total];
-                    format_short_name(e, out->name);
+                    (void)entry_name(&lfn, e, out->name, sizeof(out->name));
                     out->size = rd32(&e[28]);
                     out->first_cluster = ((uint32_t)rd16(&e[20]) << 16) | rd16(&e[26]);
                     out->attributes = e[11];
@@ -2425,6 +2596,8 @@ bool psre_fs_list_ref(uint64_t dir_ref, psre_fs_node_cb cb, void *ctx) {
         return false;
     }
     uint32_t c = (uint32_t)dir_ref;
+    static lfn_t lfn;
+    lfn.valid = false;
     uint64_t max_steps = (uint64_t)max_data_cluster + 1u;
     for (uint64_t guard = 0; guard < max_steps; ++guard) {
         uint64_t first;
@@ -2440,16 +2613,19 @@ bool psre_fs_list_ref(uint64_t dir_ref, psre_fs_node_cb cb, void *ctx) {
                 if (e[0] == 0x00) {
                     return true;
                 }
-                if (e[0] == 0xE5 || e[11] == ATTR_LFN || (e[11] & ATTR_VOLUME_ID) || e[0] == '.') {
+                if (lfn_skip(&lfn, e)) {
+                    continue;
+                }
+                if ((e[11] & ATTR_VOLUME_ID) || e[0] == '.') {
+                    lfn.valid = false;
                     continue;
                 }
                 psre_fs_node_t n;
-                format_short_name(e, n.name);
+                n.name_truncated = !entry_name(&lfn, e, n.name, sizeof(n.name));
                 n.directory = (e[11] & ATTR_DIRECTORY) != 0;
                 n.size = n.directory ? 0u : rd32(&e[28]);
                 n.ref = ((uint32_t)rd16(&e[20]) << 16) | rd16(&e[26]);
                 n.attributes = e[11];
-                n.name_truncated = false;
                 if (!cb(ctx, &n)) {
                     return true;
                 }

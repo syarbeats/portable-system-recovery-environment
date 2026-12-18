@@ -276,10 +276,12 @@ int main(void) {
     CHECK(psre_m049_rescan());
     CHECK(enum_calls == 3);
     CHECK(psre_m049_get_status()->keyboard_ready && psre_m049_get_status()->mouse_ready);
-    /* with both present, new devices are left alone */
+    /* with both present but no USB drive yet, a new device is still examined once (it could be a stick);
+       a second keyboard adds nothing and is not looked at again */
     dev[6] = KBD;
     CHECK(!psre_m049_rescan());
-    CHECK(enum_calls == 3);
+    CHECK(enum_calls == 4);
+    CHECK(!psre_m049_rescan() && enum_calls == 4);
 
     /* unplug the mouse receiver: its endpoints are dropped and the slot freed */
     dev[3] = NONE;

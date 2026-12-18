@@ -1,6 +1,7 @@
 #include <psre/m070/ahci.h>
 #include <psre/m072/clock.h>
 #include <psre/m073/scan.h>
+#include <psre/m076/copy.h>
 #include <psre/m006/fs.h>
 #include <psre/m043/process.h>
 #include <psre/m044/msc.h>
@@ -140,6 +141,11 @@ static void help(void) {
         "  help          show commands\n"
         "  info          show storage/volume status\n"
         "  scan ...      offline malware scan of the host PC's drives ('scan help')\n"
+        "  copy P [P..]  put files/folders of the open drive on the clipboard (quote paths with spaces)\n"
+        "  paste [DIR]   paste them into DIR of the open USB stick (FAT32); paste status | paste stop\n"
+        "  mkdir PATH    new folder on the open USB stick (FAT32)\n"
+        "  del P [P..]   delete files/folders on the open USB stick (FAT32)\n"
+        "  clip [clear]  show (or clear) the clipboard\n"
         "  date          show the date, time and time zone (also: time)\n"
         "  timezone [Z]  show or set the time zone, e.g. timezone +07:00 (UTC, -05:00, +0530)\n"
         "  rtc-sync      read the CMOS real-time clock again\n"
@@ -382,6 +388,8 @@ void psre_m006_execute(const char *input) {
         } else {
             serial_write("[M053] Port scan incomplete or Hub not probed.\n");
         }
+    } else if (psre_copy_command(cmd, arg)) {
+        /* copy / paste / mkdir / del / clip (M076) */
     } else if (equal(cmd, "scan")) {
         if (!psre_scan_command(arg)) {
             serial_write("[M073] Unknown scan command. Type 'scan help'.\n");

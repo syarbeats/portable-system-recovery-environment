@@ -1,3 +1,29 @@
+## Build 4.9.35 — Copy and paste to USB sticks
+File Explorer can copy files and whole folders from any drive onto a USB stick formatted FAT32, the only kind
+of drive PSRE writes to (the PC's disks stay read-only).
+- M075 (new) FAT32 writer for USB sticks: data first, directory entry last; never overwrites; every FAT copy
+  updated; FSInfo free count invalidated while writing and restored on close; FAT "clean" bit cleared while
+  writing; boot/reserved sectors never written; VFAT long names with ~N aliases (hashed aliases for big
+  folders); refuses write-protected sticks; write-through cache of directory/FAT sectors.
+- M076 (new) copy engine: clipboard of up to 64 paths, Paste in the background (M050 task) with progress and
+  cancel, files renamed " (2)" instead of replaced, folders merged, folder-into-itself refused, files over
+  4 GiB or unreadable skipped and counted; New folder; Delete (recursive); terminal commands copy, paste
+  [DIR|status|stop], mkdir, del, clip [clear]. A paste and the malware scan cannot run at the same time
+  (psre_fs_claim).
+- M042 File Explorer: multi-select (Ctrl+click, Shift+click, Ctrl+A), New folder / Copy / Paste / Delete at
+  the left of the command bar (Copy, Paste and Delete become icons when space is short) and in the right-click
+  menu, Ctrl+C / Ctrl+V / Ctrl+Shift+N / Del, a name box for new folders, a delete confirmation, a paste
+  progress panel; the folder is read again after a paste; a pulled stick takes the Explorer back to This PC.
+- M006: FAT32 long file names are read (listings, paths, node API) and 8.3 lower-case flags honoured.
+- M044/M047: SCSI WRITE(10), MODE SENSE(6) (write protection), SYNCHRONIZE CACHE; psre_m047_write_sectors,
+  psre_m047_flush; bring-up retries TEST UNIT READY after "unit attention" (REQUEST SENSE).
+- M049: a USB stick is set up automatically at boot and when plugged in later (no more m044/m046/m047-init);
+  unplugging closes it. M045: the bulk transfer ring wraps (it stopped after 255 transfers); keyboard/mouse
+  events seen while waiting for the stick go to M022 instead of being dropped.
+- make run QEMU_USB_DISK=img attaches a USB stick; tools/make_usb_stick.sh makes one.
+- Tests: tests/m075 (writer vs mkfs.fat/fsck.fat/mtools), tests/m076 (NTFS test disk → FAT32 stick end to end,
+  every CRC checked), M042/M045/M047/M064 tests extended. All 47 test scripts pass.
+
 ## Build 4.9.34 — Offline malware scanner
 PSRE can now check the host PC's drives for malware while Windows is not running. Read-only: findings are
 listed, nothing on the drive is changed.

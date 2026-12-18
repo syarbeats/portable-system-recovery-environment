@@ -7,6 +7,8 @@
 #include <psre/m032/graphics.h>
 #include <psre/m033/font.h>
 #include <psre/m034/window.h>
+#include <psre/m030/input.h>
+#include <psre/m076/copy.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -239,6 +241,115 @@ bool psre_m043_start_stage(const char *p) {
     return true;
 }
 
+/* ---- fake copy & paste (M076) and input state ------------------------------------------------------------
+ */
+static psre_m030_status_t input_status;
+
+const psre_m030_status_t *psre_m030_get_status(void) {
+    return &input_status;
+}
+
+static uint32_t devices_gen;
+
+uint32_t psre_fs_devices_generation(void) {
+    return devices_gen;
+}
+
+static const char *claimed;
+
+const char *psre_fs_claimed_by(void) {
+    return claimed;
+}
+
+static psre_copy_status_t cstat;
+static bool fake_target, fake_busy;
+static char clip[PSRE_CLIP_MAX_ITEMS][PSRE_COPY_PATH_MAX];
+static uint32_t clip_n;
+static char last_paste[PSRE_COPY_PATH_MAX], last_mkdir[PSRE_COPY_PATH_MAX], first_deleted[PSRE_COPY_PATH_MAX];
+static uint32_t deletes;
+
+bool psre_clip_set(const char *const *paths, uint32_t count) {
+    if (!count || count > PSRE_CLIP_MAX_ITEMS) {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        snprintf(clip[i], sizeof clip[i], "%s", paths[i]);
+    }
+    clip_n = count;
+    return true;
+}
+
+void psre_clip_clear(void) {
+    clip_n = 0;
+}
+
+uint32_t psre_clip_count(void) {
+    return clip_n;
+}
+
+const char *psre_clip_path(uint32_t i) {
+    return i < clip_n ? clip[i] : 0;
+}
+
+char psre_clip_source_letter(void) {
+    return 'D';
+}
+
+bool psre_copy_target_ok(char reason[96]) {
+    if (!fake_target) {
+        snprintf(reason, 96, "PSRE only writes to USB sticks formatted FAT32; this drive stays read-only");
+    }
+    return fake_target;
+}
+
+bool psre_copy_paste(const char *dest) {
+    if (!fake_target || fake_busy) {
+        return false;
+    }
+    snprintf(last_paste, sizeof last_paste, "%s", dest);
+    fake_busy = true;
+    cstat.state = PSRE_COPY_COPYING;
+    cstat.total_files = 40;
+    cstat.done_files = 10;
+    cstat.total_bytes = 4000000;
+    cstat.done_bytes = 1000000;
+    snprintf(cstat.current, sizeof cstat.current, "/Windows/file0001.dll");
+    return true;
+}
+
+bool psre_copy_mkdir(const char *dir, const char *name, char created[128]) {
+    if (strcmp(name, "Users") == 0) {
+        snprintf(cstat.message, sizeof cstat.message, "A folder named Users already exists");
+        return false;
+    }
+    snprintf(last_mkdir, sizeof last_mkdir, "%s|%s", dir, name);
+    snprintf(created, 128, "%s", name);
+    ++cstat.changes;
+    return true;
+}
+
+bool psre_copy_delete(const char *const *paths, uint32_t count, uint32_t *deleted) {
+    deletes += count;
+    snprintf(first_deleted, sizeof first_deleted, "%s", paths[0]);
+    *deleted = count;
+    ++cstat.changes;
+    return true;
+}
+
+bool psre_copy_busy(void) {
+    return fake_busy;
+}
+
+void psre_copy_cancel(void) {
+    fake_busy = false;
+    cstat.state = PSRE_COPY_CANCELLED;
+    snprintf(cstat.message, sizeof cstat.message, "Paste cancelled (files pasted so far are kept)");
+}
+
+const psre_copy_status_t *psre_copy_get_status(void) {
+    return &cstat;
+}
+
 /* ---- input helpers ---------------------------------------------------------------------------------------
  */
 static psre_m042_layout_t L;
@@ -370,14 +481,14 @@ int main(void) {
            NULL);
     assert(!psre_m042_queue_selected());
 
-    /* Right-click menu on a file: Recover / Add / Properties. */
+    /* Right-click menu on a file: Recover / Add / Copy / Properties (Delete only on a USB stick). */
     click(L.list.x + 60, row_y(3), 3); /* middle button: ignored */
     assert(!st->menu_open);
     click(L.list.x + 60, row_y(3), 2);
     assert(st->menu_open && st->selected_index == 3);
     render();
-    /* third entry is Properties */
-    click(L.list.x + 60 + 10, row_y(3) + 4 + 2 * L.row_height + L.row_height / 2, 1);
+    /* fourth entry is Properties */
+    click(L.list.x + 60 + 10, row_y(3) + 4 + 3 * L.row_height + L.row_height / 2, 1);
     assert(!st->menu_open &&
            strstr(st->notice, "archive.zip: Compressed (zipped) Folder, 2,048 bytes") != NULL);
     /* Right-click on empty space: Refresh / Sort by ...; Esc closes. */
@@ -517,6 +628,128 @@ int main(void) {
     assert(!psre_m042_command_enabled(PSRE_M042_CMD_QUEUE_EXPORT));
     click_rect(&L.back);
     assert(st->view == PSRE_M042_FILES);
+
+    /* ---- Copy & paste (M076)
+     * -------------------------------------------------------------------------------- D: (an NTFS disk here)
+     * can be copied from but not written: Paste, New folder and Delete stay off. */
+    assert(psre_m042_set_path("/") && st->item_count == 10);
+    assert(psre_m042_get_layout(&L));
+    assert(!psre_m042_command_enabled(PSRE_M042_CMD_COPY) &&
+           !psre_m042_command_enabled(PSRE_M042_CMD_PASTE) &&
+           !psre_m042_command_enabled(PSRE_M042_CMD_NEW_FOLDER) &&
+           !psre_m042_command_enabled(PSRE_M042_CMD_DELETE));
+    /* the file commands come first in the command bar, Copy/Paste/Delete as icons */
+    assert(L.commands[PSRE_M042_CMD_NEW_FOLDER].x < L.commands[PSRE_M042_CMD_COPY].x &&
+           L.commands[PSRE_M042_CMD_DELETE].x < L.commands[PSRE_M042_CMD_OPEN].x &&
+           !L.command_label[PSRE_M042_CMD_COPY] && L.command_label[PSRE_M042_CMD_NEW_FOLDER]);
+    ticks += 100;
+    click(L.list.x + 60, row_y(8), 1); /* README.TXT */
+    input_status.modifiers = 0x01;     /* Ctrl+click adds archive.zip and Program Files */
+    click(L.list.x + 60, row_y(3), 1);
+    click(L.list.x + 60, row_y(0), 1);
+    assert(st->selected_count == 3 && strstr(st->status_text, "3 items selected  2.0 KB") != NULL);
+    click(L.list.x + 60, row_y(0), 1); /* Ctrl+click again: removed */
+    assert(st->selected_count == 2 && !psre_m042_is_selected(0) && psre_m042_is_selected(3));
+    input_status.modifiers = 0x02; /* Shift+click: the range from the last Ctrl+click (row 0) to row 5 */
+    click(L.list.x + 60, row_y(5), 1);
+    input_status.modifiers = 0;
+    assert(st->selected_count == 6 && psre_m042_is_selected(0) && psre_m042_is_selected(5) &&
+           !psre_m042_is_selected(8));
+    render();
+    key(0x06, 0, 0x01); /* Ctrl+C */
+    assert(clip_n == 6 && strcmp(clip[0], "/Program Files") == 0 && strcmp(clip[5], "/hidden.sys") == 0);
+    assert(strstr(st->notice, "6 items copied from D:. Open a USB stick (FAT32) and choose Paste.") != NULL);
+    key(0x19, 0, 0x01); /* Ctrl+V on a drive PSRE does not write */
+    assert(!fake_busy && strstr(st->notice, "only writes to USB sticks") != NULL);
+    key(0x4C, 0, 0); /* Delete: refused with the reason */
+    assert(!st->confirm_delete && strstr(st->notice, "only writes to USB sticks") != NULL);
+
+    /* Now the open drive is a USB stick: paste runs with a progress panel; everything else waits. */
+    fake_target = true;
+    assert(psre_m042_command_enabled(PSRE_M042_CMD_PASTE) &&
+           psre_m042_command_enabled(PSRE_M042_CMD_NEW_FOLDER));
+    click_rect(&L.commands[PSRE_M042_CMD_PASTE]);
+    assert(fake_busy && st->pasting && strcmp(last_paste, "/") == 0 && st->paste_operations == 1);
+    render(); /* progress panel */
+    int reads = read_dir_calls;
+    key(0x51, 0, 0); /* ignored while pasting */
+    assert(!psre_m042_set_path("/Users") && strcmp(st->path, "/") == 0 && read_dir_calls == reads);
+    assert(!psre_m042_command_enabled(PSRE_M042_CMD_COPY) && !psre_m042_command_enabled(PSRE_M042_CMD_PASTE));
+    key(0x29, 0, 0); /* Esc cancels */
+    assert(!fake_busy && cstat.state == PSRE_COPY_CANCELLED);
+    render(); /* the end of the paste: the folder is read again, the result shown */
+    assert(!st->pasting && read_dir_calls > reads && strstr(st->notice, "Paste cancelled") != NULL);
+    key(0x19, 0, 0x01); /* Ctrl+V again, this time it finishes */
+    assert(fake_busy);
+    click_rect(&L.dialog_ok); /* not a button while pasting */
+    assert(fake_busy);
+    fake_busy = false;
+    cstat.state = PSRE_COPY_DONE;
+    ++cstat.changes;
+    snprintf(cstat.message, sizeof cstat.message, "Pasted 40 files, 3 folders (3.8 MB)");
+    reads = read_dir_calls;
+    render();
+    assert(read_dir_calls == reads + 1 && strstr(st->status_text, "Pasted 40 files") != NULL);
+
+    /* New folder: a name box in the first row; Enter creates it, Esc cancels. */
+    click_rect(&L.commands[PSRE_M042_CMD_NEW_FOLDER]);
+    assert(st->naming_folder && strcmp(st->new_folder_name, "New folder") == 0);
+    render();
+    for (int i = 0; i < 12; ++i) {
+        key(0x2A, 0, 0);
+    }
+    type("Backup 2026");
+    key(0x28, 0, 0);
+    assert(!st->naming_folder && strcmp(last_mkdir, "/|Backup 2026") == 0 && st->folders_created == 1);
+    assert(strstr(st->notice, "New folder: Backup 2026") != NULL);
+    key(0x11, 0, 0x03); /* Ctrl+Shift+N */
+    assert(st->naming_folder);
+    type("Logs"); /* the suggested name is selected: typing replaces it */
+    assert(strcmp(st->new_folder_name, "Logs") == 0);
+    key(0x29, 0, 0);
+    assert(!st->naming_folder);
+    assert(!psre_m042_new_folder("Users") && strstr(st->notice, "already exists") != NULL);
+
+    /* Delete asks first: Esc keeps the files, the Delete button removes them. */
+    ticks += 100;
+    click(L.list.x + 60, row_y(8), 1);
+    assert(st->selected_count == 1);
+    key(0x4C, 0, 0);
+    assert(st->confirm_delete);
+    render();
+    key(0x29, 0, 0);
+    assert(!st->confirm_delete && deletes == 0);
+    key(0x4C, 0, 0);
+    click_rect(&L.dialog_ok);
+    assert(!st->confirm_delete && deletes == 1 && strcmp(first_deleted, "/README.TXT") == 0);
+    assert(strstr(st->notice, "Deleted 1 item.") != NULL && st->delete_operations == 1);
+    /* right-click on a selection keeps it; the menu has Copy and Delete */
+    key(0x04, 0, 0x01); /* Ctrl+A */
+    assert(st->selected_count == st->item_count);
+    click(L.list.x + 60, row_y(2), 2);
+    assert(st->menu_open && st->selected_count == st->item_count);
+    render();
+    key(0x29, 0, 0);
+    fake_target = false;
+
+    /* While the malware scan holds the drives, another drive is not opened. */
+    claimed = "scan";
+    assert(psre_m042_set_view(PSRE_M042_THIS_PC) && psre_m042_select(0)); /* C:, not open */
+    assert(!psre_m042_open_selected() && strstr(st->notice, "malware scan") != NULL && mounted_volume == 2);
+    claimed = 0;
+    assert(psre_m042_set_path("/"));
+    /* the open USB drive is pulled out: the explorer goes to This PC and says so */
+    mounted = false;
+    ++devices_gen;
+    render();
+    assert(st->view == PSRE_M042_THIS_PC && strstr(st->notice, "USB drive was removed") != NULL);
+    mounted = true;
+    mounted_volume = 2;
+    ++devices_gen; /* plugged in again: This PC is read again */
+    int reads_before = read_dir_calls;
+    render();
+    assert(st->view == PSRE_M042_THIS_PC && read_dir_calls == reads_before);
+    assert(psre_m042_set_path("/"));
 
     /* Input only while the window has the focus; a closed window (container gone) is ignored. */
     win.focused = false;

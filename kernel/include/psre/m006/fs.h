@@ -109,6 +109,22 @@ typedef struct {
     uint64_t cluster_index; /* FAT32: index of that cluster in the chain */
 } psre_fs_file_t;
 
+/* Index (in the last psre_fs_scan_volumes list) of the mounted volume, or -1. */
+int32_t psre_fs_mounted_index(void);
+/* Where volume index of the last scan lives: first sector and size on its disk, and whether it is on USB. */
+bool psre_fs_volume_location(uint32_t index, uint64_t *lba, uint64_t *sectors, bool *usb);
+/* A long job that mounts volumes itself (malware scan, paste) claims the file system; others check it
+   before mounting another volume. Returns false if another owner holds it. */
+/* The USB stick went away: closes it if it is the open drive. */
+void psre_fs_usb_removed(void);
+/* Drives came or went (a USB stick plugged in or pulled): bumps psre_fs_devices_generation(), which the
+   File Explorer watches to show the change. */
+void psre_fs_devices_changed(void);
+uint32_t psre_fs_devices_generation(void);
+bool psre_fs_claim(const char *owner);
+void psre_fs_release(const char *owner);
+const char *psre_fs_claimed_by(void); /* 0 when free */
+
 /* Changes every time a volume is mounted or the mount is dropped. */
 uint32_t psre_fs_mount_generation(void);
 /* PSRE_VOLUME_FAT32, PSRE_VOLUME_NTFS or 0. */

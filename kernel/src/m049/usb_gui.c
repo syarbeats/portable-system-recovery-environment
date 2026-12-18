@@ -16,6 +16,11 @@
 #include <psre/serial.h>
 #include <psre/m054/boot_ui.h>
 #include <psre/m068/ps2.h>
+#include <psre/m044/msc.h>
+#include <psre/m045/bulk.h>
+#include <psre/m046/bot.h>
+#include <psre/m047/block.h>
+#include <psre/m006/fs.h>
 
 #ifndef PSRE_M049_ENABLE_AUTOSTART
 #define PSRE_M049_ENABLE_AUTOSTART 1
@@ -94,6 +99,30 @@ static psre_m049_port_result_t enumerate_once(uint8_t port, bool boot, bool *con
     }
     st.configuration_ready = true;
     step(boot, "USB configuration activated", "OK");
+    /* A USB stick (Mass Storage, SCSI, Bulk-Only): set it up for M047 while M018/M019 describe it. One
+       stick at a time; a second one is left alone. */
+    psre_m044_interface_t msc;
+    if (psre_m044_find_interface(&msc) && msc.bulk_in && msc.bulk_out) {
+        if (st.storage_ready) {
+            return PSRE_M049_PORT_NOT_HID;
+        }
+        step(boot, "USB drive: setting up mass storage", "INFO");
+        if (psre_m044_initialize() && psre_m044_activate_transport() && psre_m046_initialize() &&
+            psre_m047_initialize(0)) {
+            st.storage_ready = true;
+            st.storage_port = port;
+            st.storage_slot = slot;
+            ++st.storage_added;
+            psre_fs_devices_changed();
+            port_slot[port] = 0;
+            step(boot, "USB drive ready", "OK");
+            serial_write("[M049] USB drive ready (mass storage).\n");
+            return PSRE_M049_PORT_STORAGE;
+        }
+        psre_m045_forget_slot(slot);
+        step(boot, "USB drive did not answer", "WARN");
+        return PSRE_M049_PORT_NOT_HID;
+    }
     st.stage = PSRE_M049_STAGE_HID;
     step(boot, "Probing USB HID interface", "INFO");
     if (!psre_m021_probe_hid()) {
@@ -170,12 +199,13 @@ static bool examine_port(uint8_t port, bool boot) {
             contributed = true;
             break;
         }
-        if (r == PSRE_M049_PORT_NOT_HID) {
+        if (r == PSRE_M049_PORT_NOT_HID || r == PSRE_M049_PORT_STORAGE) {
             break;
         }
         delay_ticks(10); /* 100 ms before the next attempt */
     }
-    bool final = contributed || info->result == PSRE_M049_PORT_NOT_HID || info->tries >= M049_MAX_TRIES;
+    bool final = contributed || info->result == PSRE_M049_PORT_NOT_HID ||
+                 info->result == PSRE_M049_PORT_STORAGE || info->tries >= M049_MAX_TRIES;
     port_state[port] = final ? 1u : 0u;
     return contributed;
 }
@@ -230,8 +260,8 @@ bool psre_m049_initialize(void) {
             enumerated = true;
         }
         const psre_m025_status_t *got = psre_m025_get_status();
-        if (got && got->keyboard_active && got->mouse_active) {
-            break;
+        if (got && got->keyboard_active && got->mouse_active && st.storage_ready) {
+            break; /* keyboard, mouse and a USB drive: nothing more to look for */
         }
     }
     {
@@ -332,6 +362,16 @@ bool psre_m049_rescan(void) {
         if (!psre_m016_read_port_status(port, &sc)) {
             continue;
         }
+        if (!(sc & 1u) && st.storage_ready && st.storage_port == port) { /* the USB drive was pulled */
+            psre_m047_detach();
+            psre_fs_usb_removed();
+            psre_m045_forget_slot(st.storage_slot);
+            (void)psre_m017_disable_slot(st.storage_slot);
+            st.storage_ready = false;
+            st.storage_port = st.storage_slot = 0;
+            ++st.storage_removed;
+            serial_write("[M049] USB drive unplugged.\n");
+        }
         if (!(sc & 1u)) {          /* nothing connected */
             if (port_slot[port]) { /* ... but there was a device we used */
                 psre_m025_remove_slot(port_slot[port]);
@@ -349,7 +389,7 @@ bool psre_m049_rescan(void) {
             continue; /* this connection was already examined */
         }
         const psre_m025_status_t *in = psre_m025_get_status();
-        if (in && in->keyboard_active && in->mouse_active) {
+        if (in && in->keyboard_active && in->mouse_active && st.storage_ready) {
             continue; /* nothing more to look for */
         }
         if (examine_port(port, false)) {

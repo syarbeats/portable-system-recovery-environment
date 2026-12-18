@@ -953,6 +953,7 @@ static void file_step(void) {
 /* ---- drive handling ------------------------------------------------------- */
 
 static void finish_scan(psre_scan_state_t final_state) {
+    psre_fs_release("scan");
     if (restore_index >= 0) {
         (void)psre_fs_mount_scanned((uint32_t)restore_index);
     }
@@ -1163,6 +1164,11 @@ bool psre_scan_start(psre_scan_mode_t mode, const char *folder, bool all_drives)
     if (phase != PH_IDLE) {
         return false;
     }
+    if (!psre_fs_claim("scan")) {
+        scopy(st.message, sizeof(st.message), "Wait until the paste is finished");
+        st.state = PSRE_SCAN_FAILED;
+        return false;
+    }
     uint64_t max_content = st.max_content ? st.max_content : PSRE_SCAN_DEFAULT_MAX_CONTENT;
     zero(&st, sizeof(st));
     st.max_content = max_content;
@@ -1175,6 +1181,7 @@ bool psre_scan_start(psre_scan_mode_t mode, const char *folder, bool all_drives)
     if (!ensure_memory()) {
         scopy(st.message, sizeof(st.message), "Not enough memory to scan");
         st.state = PSRE_SCAN_FAILED;
+        psre_fs_release("scan");
         return false;
     }
     psre_fs_volume_info_t vols[PSRE_FS_MAX_VOLUMES];
@@ -1202,6 +1209,7 @@ bool psre_scan_start(psre_scan_mode_t mode, const char *folder, bool all_drives)
         if (want_letter && !drive_count) {
             scopy(st.message, sizeof(st.message), "No drive with that letter");
             st.state = PSRE_SCAN_FAILED;
+            psre_fs_release("scan");
             return false;
         }
         if (want_letter) {
@@ -1214,6 +1222,7 @@ bool psre_scan_start(psre_scan_mode_t mode, const char *folder, bool all_drives)
         if (st.all_drives && !drive_count) {
             scopy(st.message, sizeof(st.message), "No internal drive found");
             st.state = PSRE_SCAN_FAILED;
+            psre_fs_release("scan");
             return false;
         }
     }
@@ -1222,6 +1231,7 @@ bool psre_scan_start(psre_scan_mode_t mode, const char *folder, bool all_drives)
         if (!psre_fs_mounted_type() && !psre_fat32_mount_first()) {
             scopy(st.message, sizeof(st.message), "No drive is mounted");
             st.state = PSRE_SCAN_FAILED;
+            psre_fs_release("scan");
             return false;
         }
         if (!psre_fs_mounted_letter()) {
