@@ -89,7 +89,7 @@ ls
 cat README.TXT
 ```
 
-PSRE also detects FAT32 and NTFS volumes during boot through storage initialization. In the graphical desktop, open File Explorer (PSRE menu -> File Explorer) and double-click a drive under This PC; it is mounted read-only and opened.
+PSRE also detects FAT32 and NTFS volumes during boot through storage initialization. In the graphical desktop, open File Explorer (PSRE menu -> File Explorer) and double-click a drive under This PC; it is mounted read-only and opened. USB sticks formatted FAT32 are the exception: Copy & Paste can write to them (see below).
 
 ### File Explorer
 
@@ -150,6 +150,18 @@ date                 # show date, time, time zone and RTC details
 ```
 
 To make it permanent, build with `make PSRE_TZ=+07:00 iso`, or put `cmdline: tz=+07:00` in `limine.conf`. `make run` starts QEMU with `-rtc base=localtime`, so the clock matches your computer with the default setting; `make run QEMU_RTC="-rtc base=utc" PSRE_TZ=+07:00` simulates a UTC clock. See docs/M072_CLOCK.md.
+
+## Copy files to a USB stick
+
+PSRE can copy files and whole folders from the PC's drives onto a **USB stick formatted FAT32**, the only kind of drive it writes to (the PC's disks stay read-only). In File Explorer, select files on a drive and choose **Copy** (Ctrl+C; Ctrl+click and Shift+click select several, Ctrl+A all), open the stick under This PC and choose **Paste** (Ctrl+V). A panel shows the progress and can cancel. On the stick, **New folder** (Ctrl+Shift+N) and **Delete** (Del, after a confirmation) work too. Nothing on the stick is replaced: an existing name gets " (2)", an existing folder is merged. The stick is found automatically when it is plugged in, before or after boot.
+
+```
+copy "/Users/bob/Documents"   # terminal: put paths of the open drive on the clipboard
+mount 2                       # open the stick (see 'volumes'), then:
+paste /Backup                 # paste status | paste stop; also mkdir PATH, del PATH, clip
+```
+
+To try it in QEMU: `./tools/make_usb_stick.sh build/psre-usb.img && make run QEMU_USB_DISK=./build/psre-usb.img` (add a disk with `QEMU_DISK=` or `QEMU_SATA_DISK=` to copy from). Details and limits: docs/M076_COPY_PASTE.md.
 
 ## Malware scan (offline)
 

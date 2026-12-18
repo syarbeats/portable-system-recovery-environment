@@ -109,6 +109,8 @@ static const char *result_name(const psre_m049_port_info_t *i) {
             return i->keyboard && i->mouse ? "OK keyboard+mouse" : i->keyboard ? "OK keyboard" : "OK mouse";
         case PSRE_M049_PORT_NOT_HID:
             return "not a keyboard/mouse";
+        case PSRE_M049_PORT_STORAGE:
+            return "OK USB drive";
         case PSRE_M049_PORT_FAIL_RESET:
             return "FAIL port reset";
         case PSRE_M049_PORT_FAIL_SLOT:

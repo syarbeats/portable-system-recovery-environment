@@ -167,6 +167,38 @@ bool psre_m044_build_scsi(psre_m044_scsi_op_t op, uint8_t lun, uint32_t lba, uin
             n = 10u;
             in = true;
             break;
+        case PSRE_M044_SCSI_WRITE10:
+            if (!blocks) {
+                return false;
+            }
+            {
+                uint32_t bs = st.last_block_size ? st.last_block_size : 512u;
+                if ((uint32_t)blocks > PSRE_M044_MAX_BLOCK_SIZE / bs) {
+                    return false;
+                }
+                bytes = (uint32_t)blocks * bs;
+            }
+            cdb[0] = 0x2Au;
+            cdb[2] = (uint8_t)(lba >> 24);
+            cdb[3] = (uint8_t)(lba >> 16);
+            cdb[4] = (uint8_t)(lba >> 8);
+            cdb[5] = (uint8_t)lba;
+            cdb[7] = (uint8_t)(blocks >> 8);
+            cdb[8] = (uint8_t)blocks;
+            n = 10u;
+            in = false;
+            break;
+        case PSRE_M044_SCSI_MODE_SENSE6:
+            cdb[0] = 0x1Au;
+            cdb[2] = 0x3Fu; /* all pages; only the header is read */
+            cdb[4] = 4u;
+            bytes = 4u;
+            in = true;
+            break;
+        case PSRE_M044_SCSI_SYNCHRONIZE_CACHE10:
+            cdb[0] = 0x35u;
+            n = 10u;
+            break;
         default:
             return false;
     }

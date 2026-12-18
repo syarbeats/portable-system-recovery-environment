@@ -21,7 +21,10 @@ typedef enum {
     PSRE_M044_SCSI_INQUIRY,
     PSRE_M044_SCSI_REQUEST_SENSE,
     PSRE_M044_SCSI_READ_CAPACITY10,
-    PSRE_M044_SCSI_READ10
+    PSRE_M044_SCSI_READ10,
+    PSRE_M044_SCSI_WRITE10,            /* host to device, `blocks` sectors */
+    PSRE_M044_SCSI_MODE_SENSE6,        /* 4-byte header: byte 2 bit 7 = write protected */
+    PSRE_M044_SCSI_SYNCHRONIZE_CACHE10 /* flush the device's write cache */
 } psre_m044_scsi_op_t;
 
 typedef struct __attribute__((packed)) {

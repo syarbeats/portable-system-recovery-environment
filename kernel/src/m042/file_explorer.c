@@ -4,7 +4,9 @@
 #include <psre/m032/graphics.h>
 #include <psre/m033/font.h>
 #include <psre/m034/window.h>
+#include <psre/m030/input.h>
 #include <psre/m043/process.h>
+#include <psre/m076/copy.h>
 #include <psre/m006/fs.h>
 #include <psre/serial.h>
 #include <stddef.h>
@@ -54,6 +56,13 @@
 #define KEY_F         0x09u
 #define KEY_L         0x0Fu
 #define KEY_D         0x07u
+#define KEY_A         0x04u
+#define KEY_C         0x06u
+#define KEY_N         0x11u
+#define KEY_V         0x19u
+#define KEY_Y         0x1Cu
+#define KEY_DELETE    0x4Cu
+#define MOD_SHIFT     0x22u
 #define MOD_CTRL      0x11u
 #define MOD_ALT       0x44u
 
@@ -82,6 +91,12 @@ static uint32_t last_click_item = UINT32_MAX;
 static bool scroll_drag;
 static int32_t scroll_drag_offset;
 
+/* Selection: a bit per item of entries[] (FILES view); state.selected_index is the focused item. */
+static uint8_t marked[PSRE_M042_MAX_ITEMS / 8u];
+static uint32_t anchor_index; /* start of a Shift+click range */
+static uint32_t copy_changes_seen, devices_seen;
+static bool name_fresh; /* the suggested "New folder" is still selected: typing replaces it */
+
 typedef enum {
     MENU_NONE = 0,
     MENU_OPEN,
@@ -93,10 +108,14 @@ typedef enum {
     MENU_CLEAR,
     MENU_SORT_NAME,
     MENU_SORT_TYPE,
-    MENU_SORT_SIZE
+    MENU_SORT_SIZE,
+    MENU_COPY,
+    MENU_PASTE,
+    MENU_NEW_FOLDER,
+    MENU_DELETE
 } menu_action_t;
 
-static menu_action_t menu_items[8];
+static menu_action_t menu_items[10];
 static uint32_t menu_count;
 static int32_t menu_x, menu_y;
 
@@ -126,8 +145,12 @@ static uint32_t nav_count;
 /* Rendering origin (client area on screen). */
 static int32_t ox, oy;
 
-static const char *command_names[PSRE_M042_COMMANDS] = {"Open",   "Recover",     "Add to queue",
-                                                        "Export", "Clear queue", "Properties"};
+static const char *command_names[PSRE_M042_COMMANDS] = {"Open",        "Recover",    "Add to queue", "Export",
+                                                        "Clear queue", "Properties", "New folder",   "Copy",
+                                                        "Paste",       "Delete"};
+/* left to right in the command bar: the file commands first, as in Windows */
+static const uint8_t command_order[PSRE_M042_COMMANDS] = {6, 7, 8, 9, 0, 1, 2, 3, 4, 5};
+#define FILE_COMMANDS 4u /* the first four in command_order; a separator follows them */
 
 /* ---- small string helpers (no libc in the kernel)
  * ------------------------------------------------------------ */
@@ -474,6 +497,53 @@ static void rebuild_list(void) {
     }
 }
 
+/* ---- selection
+ * In the folder view several items can be selected (marked[]); elsewhere the focused item is the selection.
+ */
+static bool is_marked(uint32_t raw) {
+    return raw < PSRE_M042_MAX_ITEMS && ((marked[raw >> 3] >> (raw & 7u)) & 1u) != 0;
+}
+
+static void set_mark(uint32_t raw, bool on) {
+    if (raw >= PSRE_M042_MAX_ITEMS) {
+        return;
+    }
+    if (on) {
+        marked[raw >> 3] = (uint8_t)(marked[raw >> 3] | (1u << (raw & 7u)));
+    } else {
+        marked[raw >> 3] = (uint8_t)(marked[raw >> 3] & ~(1u << (raw & 7u)));
+    }
+}
+
+static void clear_marks(void) {
+    for (uint32_t i = 0; i < sizeof marked; ++i) {
+        marked[i] = 0;
+    }
+}
+
+/* Selected items of the visible list, counted again (marks of items hidden by a search do not count). */
+static void count_selected(void) {
+    if (state.view != PSRE_M042_FILES) {
+        state.selected_count = state.selected_valid ? 1u : 0u;
+        return;
+    }
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < state.item_count; ++i) {
+        n += is_marked(order[i]) ? 1u : 0u;
+    }
+    state.selected_count = n;
+}
+
+bool psre_m042_is_selected(uint32_t index) {
+    if (!state.initialized || index >= state.item_count) {
+        return false;
+    }
+    if (state.view == PSRE_M042_FILES) {
+        return is_marked(order[index]);
+    }
+    return state.selected_valid && state.selected_index == index;
+}
+
 /* ---- status bar text
  * ----------------------------------------------------------------------------------------- */
 static void set_notice(const char *text) {
@@ -499,7 +569,26 @@ static void update_status_text(void) {
         append_u64(s, state.directory_total, true, cap);
         sappend(s, ")", cap);
     }
-    if (state.selected_valid) {
+    count_selected();
+    if (state.selected_count > 1u) {
+        sappend(s, "  |  ", cap);
+        append_u64(s, state.selected_count, true, cap);
+        sappend(s, " items selected", cap);
+        uint64_t bytes = 0;
+        bool any_file = false;
+        for (uint32_t i = 0; i < state.item_count; ++i) {
+            if (is_marked(order[i]) && !item_is_dir(order[i])) {
+                bytes += item_size(order[i]);
+                any_file = true;
+            }
+        }
+        if (any_file) {
+            char size[32];
+            size_human(bytes, size, sizeof size);
+            sappend(s, "  ", cap);
+            sappend(s, size, cap);
+        }
+    } else if (state.selected_valid) {
         sappend(s, "  |  1 item selected", cap);
         uint32_t raw = order[state.selected_index];
         if (!item_is_dir(raw) || state.view == PSRE_M042_THIS_PC) {
@@ -573,6 +662,9 @@ static void clamp_scroll(void) {
 
 /* Reloads the current place; keeps the selection when the same item is still there. */
 static bool reload(void) {
+    if (psre_copy_busy()) {
+        return false; /* the paste has another drive open: nothing is read until it is done */
+    }
     bool ok = true;
     state.mounted = psre_fat32_is_mounted();
     load_queue();
@@ -599,6 +691,10 @@ static bool reload(void) {
             }
         }
         reselect_name[0] = 0;
+    }
+    clear_marks(); /* the folder was read again: marks would point at other entries */
+    if (state.selected_valid && state.view == PSRE_M042_FILES) {
+        set_mark(order[state.selected_index], true);
     }
     clamp_scroll();
     ensure_visible();
@@ -635,6 +731,11 @@ static void push_history(void) {
 
 /* Goes to a place. FILES paths are validated first: on failure the explorer stays where it was. */
 static bool go(psre_m042_view_t view, const char *path, bool record) {
+    if (psre_copy_busy()) {
+        set_notice("Wait until the paste has finished (or cancel it).");
+        update_status_text();
+        return false;
+    }
     if (view == PSRE_M042_FILES) {
         if (!psre_fat32_is_mounted()) {
             set_notice("No drive is open. Choose one under This PC.");
@@ -669,6 +770,9 @@ static bool go(psre_m042_view_t view, const char *path, bool record) {
     state.editing_address = false;
     state.menu_open = false;
     state.selected_valid = false;
+    state.naming_folder = false;
+    state.confirm_delete = false;
+    clear_marks();
     state.scroll = 0;
     state.notice[0] = 0;
     if (record) {
@@ -761,8 +865,66 @@ bool psre_m042_select(uint32_t index) {
     }
     state.selected_valid = true;
     state.selected_index = index;
+    anchor_index = index;
+    clear_marks();
+    if (state.view == PSRE_M042_FILES) {
+        set_mark(order[index], true);
+    }
     state.notice[0] = 0; /* a new selection replaces the last message */
     ensure_visible();
+    update_status_text();
+    return true;
+}
+
+bool psre_m042_select_toggle(uint32_t index) {
+    if (!state.initialized || index >= state.item_count) {
+        return false;
+    }
+    if (state.view != PSRE_M042_FILES) {
+        return psre_m042_select(index);
+    }
+    set_mark(order[index], !is_marked(order[index]));
+    state.selected_valid = true;
+    state.selected_index = index;
+    anchor_index = index;
+    state.notice[0] = 0;
+    ensure_visible();
+    update_status_text();
+    return true;
+}
+
+bool psre_m042_select_range(uint32_t index) {
+    if (!state.initialized || index >= state.item_count) {
+        return false;
+    }
+    if (state.view != PSRE_M042_FILES || !state.selected_valid || anchor_index >= state.item_count) {
+        return psre_m042_select(index);
+    }
+    clear_marks();
+    uint32_t a = anchor_index < index ? anchor_index : index;
+    uint32_t b = anchor_index < index ? index : anchor_index;
+    for (uint32_t i = a; i <= b; ++i) {
+        set_mark(order[i], true);
+    }
+    state.selected_index = index; /* the anchor stays where it was */
+    state.notice[0] = 0;
+    ensure_visible();
+    update_status_text();
+    return true;
+}
+
+bool psre_m042_select_all(void) {
+    if (!state.initialized || state.view != PSRE_M042_FILES || !state.item_count) {
+        return false;
+    }
+    for (uint32_t i = 0; i < state.item_count; ++i) {
+        set_mark(order[i], true);
+    }
+    if (!state.selected_valid) {
+        state.selected_valid = true;
+        state.selected_index = 0;
+        anchor_index = 0;
+    }
     update_status_text();
     return true;
 }
@@ -795,6 +957,7 @@ bool psre_m042_set_filter(const char *text) {
     scopy(state.filter, text ? text : "", sizeof state.filter);
     state.notice[0] = 0;
     state.selected_valid = false;
+    clear_marks();
     state.scroll = 0;
     rebuild_list();
     update_status_text();
@@ -819,19 +982,259 @@ static bool selected_file_path(char out[PSRE_FS_MAX_PATH]) {
     return slen(out) + 1u < PSRE_FS_MAX_PATH;
 }
 
+/* ---- copy, paste, new folder, delete (M076)
+ * --------------------------------------------------------------------------- */
+static char sel_paths[PSRE_CLIP_MAX_ITEMS][PSRE_FS_MAX_PATH];
+static const char *sel_ptrs[PSRE_CLIP_MAX_ITEMS];
+
+static bool item_path(uint32_t raw, char out[PSRE_FS_MAX_PATH]) {
+    scopy(out, state.path, PSRE_FS_MAX_PATH);
+    if (slen(out) > 1u) {
+        sappend(out, "/", PSRE_FS_MAX_PATH);
+    }
+    sappend(out, entries[raw].name, PSRE_FS_MAX_PATH);
+    return slen(out) + 1u < PSRE_FS_MAX_PATH;
+}
+
+/* Paths of the selected items into sel_ptrs; UINT32_MAX if more than the clipboard holds. */
+static uint32_t collect_selected(void) {
+    if (state.view != PSRE_M042_FILES) {
+        return 0;
+    }
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < state.item_count; ++i) {
+        if (!is_marked(order[i])) {
+            continue;
+        }
+        if (n == PSRE_CLIP_MAX_ITEMS) {
+            return UINT32_MAX;
+        }
+        if (!item_path(order[i], sel_paths[n])) {
+            continue;
+        }
+        sel_ptrs[n] = sel_paths[n];
+        ++n;
+    }
+    return n;
+}
+
+static bool target_ok(void) {
+    char reason[96];
+    return state.view == PSRE_M042_FILES && !psre_copy_busy() && psre_copy_target_ok(reason);
+}
+
+static void notice_now(const char *text) {
+    set_notice(text);
+    update_status_text();
+}
+
+static void items_text(uint32_t n, char *out, uint32_t cap) {
+    out[0] = 0;
+    append_u64(out, n, true, cap);
+    sappend(out, n == 1u ? " item" : " items", cap);
+}
+
+bool psre_m042_copy_selected(void) {
+    if (!state.initialized) {
+        return false;
+    }
+    uint32_t n = collect_selected();
+    if (n == 0u) {
+        notice_now("Select files or folders first.");
+        return false;
+    }
+    if (n == UINT32_MAX) {
+        notice_now("Copy takes up to 64 items at a time - copy the folder that holds them instead.");
+        return false;
+    }
+    if (!psre_clip_set(sel_ptrs, n)) {
+        ++state.errors;
+        notice_now("Could not copy: an item was not found.");
+        return false;
+    }
+    ++state.copy_operations;
+    char msg[sizeof state.notice];
+    items_text(n, msg, sizeof msg);
+    sappend(msg, " copied", sizeof msg);
+    const psre_fs_volume_info_t *v = mounted_volume();
+    if (v && v->letter) {
+        char from[12] = " from C:";
+        from[6] = v->letter;
+        sappend(msg, from, sizeof msg);
+    }
+    sappend(msg, target_ok() ? ". Paste with Ctrl+V." : ". Open a USB stick (FAT32) and choose Paste.",
+            sizeof msg);
+    notice_now(msg);
+    return true;
+}
+
+bool psre_m042_paste(void) {
+    if (!state.initialized) {
+        return false;
+    }
+    char reason[96];
+    if (!psre_clip_count()) {
+        notice_now("Nothing to paste: select files or folders and choose Copy first.");
+        return false;
+    }
+    if (state.view != PSRE_M042_FILES) {
+        notice_now("Open a folder on a USB stick (FAT32) to paste into.");
+        return false;
+    }
+    if (psre_copy_busy()) {
+        notice_now("A paste is already running.");
+        return false;
+    }
+    if (!psre_copy_target_ok(reason)) {
+        notice_now(reason);
+        return false;
+    }
+    if (!psre_copy_paste(state.path)) {
+        ++state.errors;
+        notice_now(psre_copy_get_status()->message);
+        return false;
+    }
+    ++state.paste_operations;
+    state.pasting = true;
+    state.menu_open = false;
+    state.naming_folder = false;
+    state.confirm_delete = false;
+    notice_now("Pasting...");
+    return true;
+}
+
+bool psre_m042_new_folder(const char *name) {
+    state.naming_folder = false;
+    if (!state.initialized || !name || !name[0]) {
+        return false;
+    }
+    if (!target_ok()) {
+        char reason[96];
+        notice_now(psre_copy_busy() || !psre_copy_target_ok(reason)
+                       ? (psre_copy_busy() ? "A paste is running." : reason)
+                       : "Open a folder first.");
+        return false;
+    }
+    char made[128];
+    if (!psre_copy_mkdir(state.path, name, made)) {
+        ++state.errors;
+        notice_now(psre_copy_get_status()->message);
+        return false;
+    }
+    ++state.folders_created;
+    copy_changes_seen = psre_copy_get_status()->changes;
+    devices_seen = psre_fs_devices_generation();
+    scopy(reselect_name, made, sizeof reselect_name);
+    (void)reload();
+    char msg[sizeof state.notice] = "New folder: ";
+    sappend(msg, made, sizeof msg);
+    notice_now(msg);
+    return true;
+}
+
+bool psre_m042_delete_selected(void) {
+    state.confirm_delete = false;
+    if (!state.initialized) {
+        return false;
+    }
+    uint32_t n = collect_selected();
+    if (n == 0u || n == UINT32_MAX) {
+        notice_now(n ? "Delete takes up to 64 items at a time." : "Select files or folders first.");
+        return false;
+    }
+    if (!target_ok()) {
+        char reason[96];
+        notice_now(psre_copy_target_ok(reason) ? "A paste is running." : reason);
+        return false;
+    }
+    uint32_t deleted = 0;
+    bool ok = psre_copy_delete(sel_ptrs, n, &deleted);
+    copy_changes_seen = psre_copy_get_status()->changes;
+    state.selected_valid = false;
+    (void)reload();
+    char msg[sizeof state.notice];
+    if (ok) {
+        ++state.delete_operations;
+        scopy(msg, "Deleted ", sizeof msg);
+        char items[24];
+        items_text(deleted, items, sizeof items);
+        sappend(msg, items, sizeof msg);
+        sappend(msg, ".", sizeof msg);
+    } else {
+        ++state.errors;
+        scopy(msg, psre_copy_get_status()->message, sizeof msg);
+    }
+    notice_now(msg);
+    return ok;
+}
+
+/* After a paste (or a change made from the terminal): read the folder again and show the result. A USB
+   stick plugged in or pulled out shows up here too. */
+static void sync_copy(void) {
+    if (!state.initialized || psre_copy_busy()) {
+        return;
+    }
+    uint32_t devices = psre_fs_devices_generation();
+    if (devices != devices_seen) {
+        devices_seen = devices;
+        state.naming_folder = state.confirm_delete = false;
+        if (state.view == PSRE_M042_FILES && !psre_fat32_is_mounted()) {
+            (void)go(PSRE_M042_THIS_PC, 0, true);
+            notice_now("The USB drive was removed.");
+        } else if (state.view == PSRE_M042_THIS_PC) {
+            (void)reload();
+        } else {
+            load_volumes(); /* the navigation pane lists the drives */
+        }
+    }
+    const psre_copy_status_t *cs = psre_copy_get_status();
+    bool finished = state.pasting;
+    if (cs->changes == copy_changes_seen && !finished) {
+        return;
+    }
+    copy_changes_seen = cs->changes;
+    state.pasting = false;
+    (void)reload();
+    if (finished) {
+        notice_now(cs->message);
+    }
+}
+
+/* True (and a message) if another job holds the drives, so another drive must not be opened now. */
+static bool drives_in_use(uint32_t raw) {
+    const char *owner = psre_fs_claimed_by();
+    if (!owner || volumes[raw].mounted) {
+        return false;
+    }
+    ++state.errors;
+    notice_now(owner[0] == 's' ? "The malware scan is using the drives. Try again when it has finished."
+                               : "A paste is using the drives. Wait until it has finished.");
+    return true;
+}
+
 bool psre_m042_command_enabled(psre_m042_command_t c) {
     if (!state.initialized) {
         return false;
     }
     char path[PSRE_FS_MAX_PATH];
     switch (c) {
-        case PSRE_M042_CMD_OPEN:
-            return state.selected_valid && state.view != PSRE_M042_QUEUE &&
+        case PSRE_M042_CMD_NEW_FOLDER:
+            return target_ok();
+        case PSRE_M042_CMD_COPY:
+            return state.view == PSRE_M042_FILES && state.selected_count > 0u && !psre_copy_busy();
+        case PSRE_M042_CMD_PASTE:
+            return psre_clip_count() > 0u && target_ok();
+        case PSRE_M042_CMD_DELETE:
+            return state.selected_count > 0u && target_ok();
+        case PSRE_M042_CMD_OPEN: /* these work on one item: off while several are selected */
+            return state.selected_valid && state.view != PSRE_M042_QUEUE && state.selected_count <= 1u &&
                    item_is_dir(order[state.selected_index]);
         case PSRE_M042_CMD_STAGE: /* the RAM copy holds one file of up to 128 KB */
-            return selected_file_path(path) && entries[order[state.selected_index]].size <= RAM_LIMIT;
+            return selected_file_path(path) && state.selected_count <= 1u &&
+                   entries[order[state.selected_index]].size <= RAM_LIMIT;
         case PSRE_M042_CMD_QUEUE_ADD: /* the queue holds 16 files in a 128 KB pool */
-            return selected_file_path(path) && state.queue_count < QUEUE_FILES &&
+            return selected_file_path(path) && state.selected_count <= 1u &&
+                   state.queue_count < QUEUE_FILES &&
                    entries[order[state.selected_index]].size <= RAM_LIMIT - state.queue_bytes;
         case PSRE_M042_CMD_QUEUE_EXPORT:
         case PSRE_M042_CMD_QUEUE_CLEAR:
@@ -883,6 +1286,9 @@ static void show_properties(void) {
 
 /* Mounts the selected drive (This PC) and opens its root folder. */
 static bool open_volume(uint32_t raw) {
+    if (psre_copy_busy() || drives_in_use(raw)) {
+        return false;
+    }
     if (!volumes[raw].mounted && !psre_fs_mount_scanned(raw)) {
         ++state.errors;
         set_notice("The drive could not be opened (see the serial log).");
@@ -987,6 +1393,26 @@ bool psre_m042_run_command(psre_m042_command_t c) {
         case PSRE_M042_CMD_PROPERTIES:
             show_properties();
             break;
+        case PSRE_M042_CMD_NEW_FOLDER:
+            state.naming_folder = true;
+            state.confirm_delete = false;
+            state.menu_open = false;
+            state.editing_address = state.search_focused = false;
+            scopy(state.new_folder_name, "New folder", sizeof state.new_folder_name);
+            name_fresh = true;
+            notice_now("Type a name for the new folder: Enter creates it, Esc cancels.");
+            break;
+        case PSRE_M042_CMD_COPY:
+            ok = psre_m042_copy_selected();
+            break;
+        case PSRE_M042_CMD_PASTE:
+            ok = psre_m042_paste();
+            break;
+        case PSRE_M042_CMD_DELETE:
+            state.confirm_delete = true; /* asks first; psre_m042_delete_selected() deletes */
+            state.naming_folder = false;
+            state.menu_open = false;
+            break;
         default:
             ok = false;
     }
@@ -1024,17 +1450,31 @@ static void compute_layout(int32_t cw, int32_t ch, psre_m042_layout_t *L) {
     L->search = (psre_m042_rect_t){cw - 8 - search_w, 5, search_w, search_w ? btn : 0};
     int32_t cmd_h = row + 12;
     L->command_bar = (psre_m042_rect_t){0, tb_h, cw, cmd_h};
-    /* commands: icon + label; icon-only when the labels do not fit */
-    int32_t total = 8;
-    for (uint32_t i = 0; i < PSRE_M042_COMMANDS; ++i) {
-        total += 16 + 6 + text_width(command_names[i]) + 18 + 4;
+    /* commands: icon + label. When the labels do not all fit, they go one by one in label_drop order
+       (Copy, Paste and Delete first, as in Windows 11, whose icons say enough). */
+    static const uint8_t label_drop[PSRE_M042_COMMANDS] = {7, 8, 9, 5, 4, 3, 2, 1, 0, 6};
+    for (uint32_t drop = 0; drop <= PSRE_M042_COMMANDS; ++drop) {
+        for (uint32_t i = 0; i < PSRE_M042_COMMANDS; ++i) {
+            L->command_label[i] = true;
+        }
+        for (uint32_t k = 0; k < drop; ++k) {
+            L->command_label[label_drop[k]] = false;
+        }
+        int32_t total = 8 + 9;
+        for (uint32_t i = 0; i < PSRE_M042_COMMANDS; ++i) {
+            total += (L->command_label[i] ? 16 + 6 + text_width(command_names[i]) + 18 : 32) + 4;
+        }
+        if (total <= cw) {
+            break;
+        }
     }
-    L->command_labels = total <= cw;
+    L->command_labels = L->command_label[PSRE_M042_CMD_OPEN];
     int32_t x = 8;
-    for (uint32_t i = 0; i < PSRE_M042_COMMANDS; ++i) {
-        int32_t w = L->command_labels ? 16 + 6 + text_width(command_names[i]) + 18 : 32;
+    for (uint32_t k = 0; k < PSRE_M042_COMMANDS; ++k) {
+        uint32_t i = command_order[k];
+        int32_t w = L->command_label[i] ? 16 + 6 + text_width(command_names[i]) + 18 : 32;
         L->commands[i] = (psre_m042_rect_t){x, tb_h + 5, w, cmd_h - 10};
-        x += w + 4;
+        x += w + 4 + (k + 1u == FILE_COMMANDS ? 9 : 0); /* room for the separator */
     }
     int32_t body_y = tb_h + cmd_h + 1;
     int32_t status_h = row + 4;
@@ -1065,6 +1505,20 @@ static void compute_layout(int32_t cw, int32_t ch, psre_m042_layout_t *L) {
     L->column_size_x = L->column_type_x + type_w;
     L->column_end_x = L->column_size_x + size_w;
     L->status = (psre_m042_rect_t){0, ch - status_h, cw, status_h};
+    /* the delete confirmation and the paste progress: a panel in the middle of the file list */
+    int32_t dw = L->list.w - 40 < 460 ? L->list.w - 40 : 460;
+    int32_t dh = 4 * line + 3 * row + 26;
+    L->dialog = (psre_m042_rect_t){L->list.x + (L->list.w - dw) / 2, L->rows.y + 16, dw, dh};
+    if (L->dialog.y + dh > L->list.y + L->list.h) {
+        L->dialog.y = L->list.y + 4;
+    }
+    int32_t bw = 96, bh = row + 6;
+    int32_t by = L->dialog.y + dh - bh - 12;
+    L->dialog_cancel = (psre_m042_rect_t){L->dialog.x + dw - bw - 14, by, bw, bh};
+    L->dialog_ok = (psre_m042_rect_t){L->dialog_cancel.x - bw - 10, by, bw, bh};
+    /* new-folder name: an edit box in the first row of the list */
+    L->name_box =
+        (psre_m042_rect_t){L->rows.x + 28, L->rows.y + 1, L->column_type_x - L->rows.x - 34, row - 2};
 }
 
 static bool alive(psre_m034_window_info_t *wi, int32_t *cw, int32_t *ch) {
@@ -1409,6 +1863,33 @@ static void icon_command(uint32_t i, int32_t x, int32_t y, bool enabled) {
                 fill(x + 12 - k, y + 3 + k, 2, 2, enabled ? RGB(196, 43, 28) : C_DISABLED);
             }
             break;
+        case PSRE_M042_CMD_NEW_FOLDER: /* folder with a plus */
+            if (enabled) {
+                icon_folder(x, y);
+            } else {
+                fill(x + 1, y + 4, 14, 10, C_DISABLED);
+            }
+            fill(x + 10, y + 1, 2, 6, enabled ? RGB(16, 124, 16) : C_DISABLED);
+            fill(x + 8, y + 3, 6, 2, enabled ? RGB(16, 124, 16) : C_DISABLED);
+            break;
+        case PSRE_M042_CMD_COPY: /* two sheets */
+            frame(x + 2, y + 1, 9, 11, c);
+            fill(x + 5, y + 4, 9, 11, C_CHROME);
+            frame(x + 5, y + 4, 9, 11, c);
+            break;
+        case PSRE_M042_CMD_PASTE: /* clipboard */
+            frame(x + 2, y + 2, 12, 13, c);
+            fill(x + 5, y + 1, 6, 3, c);
+            fill(x + 5, y + 7, 6, 1, c);
+            fill(x + 5, y + 10, 6, 1, c);
+            break;
+        case PSRE_M042_CMD_DELETE: /* waste bin */
+            fill(x + 2, y + 3, 12, 2, c);
+            fill(x + 6, y + 1, 4, 2, c);
+            frame(x + 3, y + 5, 10, 10, c);
+            fill(x + 6, y + 7, 1, 6, c);
+            fill(x + 9, y + 7, 1, 6, c);
+            break;
         default: /* properties: "i" in a circle */
             (void)psre_m032_draw_circle(ox + x + 8, oy + y + 8, 6, c);
             fill(x + 7, y + 4, 2, 2, c);
@@ -1518,10 +1999,14 @@ static void draw_toolbar(const psre_m042_layout_t *L, int32_t mx, int32_t my) {
             text(hint, s->x + 8, ty, s->w - 32, C_TEXT_2);
         }
     }
-    for (uint32_t i = 0; i < PSRE_M042_COMMANDS; ++i) {
+    for (uint32_t k = 0; k < PSRE_M042_COMMANDS; ++k) {
+        uint32_t i = command_order[k];
         const psre_m042_rect_t *r = &L->commands[i];
         if (r->x + r->w > L->command_bar.w - 4) {
             break;
+        }
+        if (k + 1u == FILE_COMMANDS) {
+            fill(r->x + r->w + 6, r->y + 3, 1, r->h - 6, C_BORDER); /* separator after the file commands */
         }
         bool enabled = psre_m042_command_enabled((psre_m042_command_t)i);
         if (enabled && point_in(r, mx, my)) {
@@ -1529,7 +2014,7 @@ static void draw_toolbar(const psre_m042_layout_t *L, int32_t mx, int32_t my) {
         }
         int32_t iy = r->y + (r->h - 16) / 2;
         icon_command(i, r->x + 8, iy, enabled);
-        if (L->command_labels) {
+        if (L->command_label[i]) {
             text(command_names[i], r->x + 8 + 16 + 6, r->y + (r->h - line) / 2 + 1, r->w - 30,
                  enabled ? C_TEXT : C_DISABLED);
         }
@@ -1650,12 +2135,16 @@ static void draw_details(const psre_m042_layout_t *L, int32_t mx, int32_t my) {
         uint32_t raw = order[index];
         int32_t y = r->y + (int32_t)row * L->row_height;
         psre_m042_rect_t rr = {r->x + 2, y, r->w - SCROLLBAR_W - 4, L->row_height};
-        bool selected = state.selected_valid && state.selected_index == index;
+        bool selected = psre_m042_is_selected(index);
+        bool focus = state.selected_valid && state.selected_index == index;
         if (selected) {
             fill(rr.x, rr.y, rr.w, rr.h, C_SELECT);
-            frame(rr.x, rr.y, rr.w, rr.h, C_SELECT_BD);
+            frame(rr.x, rr.y, rr.w, rr.h, focus ? C_SELECT_BD : C_SELECT);
         } else if (point_in(&rr, mx, my) && !state.menu_open) {
             fill(rr.x, rr.y, rr.w, rr.h, C_HOVER);
+        }
+        if (focus && !selected) {
+            frame(rr.x, rr.y, rr.w, rr.h, C_SELECT_BD); /* Ctrl+click removed it: the focus stays here */
         }
         int32_t iy = y + (L->row_height - 16) / 2, tyy = y + (L->row_height - line) / 2 + 1;
         const char *name = item_name(raw, buf, sizeof buf);
@@ -1680,6 +2169,130 @@ static void draw_details(const psre_m042_layout_t *L, int32_t mx, int32_t my) {
         }
     }
     draw_scrollbar(L, state.item_count, L->visible_rows);
+}
+
+/* New folder: an edit box over the first row, like the name Windows lets you type in place. */
+static void draw_name_box(const psre_m042_layout_t *L) {
+    if (!state.naming_folder) {
+        return;
+    }
+    const psre_m042_rect_t *r = &L->rows;
+    int32_t line = line_height();
+    fill(r->x, r->y, r->w - SCROLLBAR_W, L->row_height, C_WINDOW);
+    fill(r->x, r->y + L->row_height, r->w - SCROLLBAR_W, 1, C_LINE);
+    icon_folder(r->x + 8, r->y + (L->row_height - 16) / 2);
+    const psre_m042_rect_t *b = &L->name_box;
+    fill(b->x, b->y, b->w, b->h, C_WINDOW);
+    frame(b->x, b->y, b->w, b->h, C_ACCENT);
+    const char *shown = state.new_folder_name;
+    while (*shown && text_width(shown) + CHAR_W > b->w - 12) {
+        ++shown;
+    }
+    int32_t ty = b->y + (b->h - line) / 2 + 1;
+    if (name_fresh) {
+        fill(b->x + 3, b->y + 2, text_width(shown) + 2, b->h - 4, C_SELECT);
+    }
+    text(shown, b->x + 4, ty, b->w - 8, C_TEXT);
+    fill(b->x + 4 + text_width(shown) + 2, b->y + 3, 1, b->h - 6, C_TEXT);
+}
+
+static void draw_dialog_button(const psre_m042_rect_t *b, const char *label, bool primary, bool hot) {
+    psre_m032_color_t bg =
+        primary ? (hot ? RGB(0, 84, 160) : C_ACCENT) : (hot ? C_BUTTON_HOT : RGB(251, 251, 251));
+    fill(b->x, b->y, b->w, b->h, bg);
+    frame(b->x, b->y, b->w, b->h, primary ? bg : C_BORDER);
+    int32_t line = line_height();
+    text(label, b->x + (b->w - text_width(label)) / 2, b->y + (b->h - line) / 2 + 1, b->w - 4,
+         primary ? C_WINDOW : C_TEXT);
+}
+
+/* The delete confirmation, or the progress of a paste. */
+static void draw_dialog(const psre_m042_layout_t *L, int32_t mx, int32_t my) {
+    bool busy = psre_copy_busy();
+    if (!state.confirm_delete && !busy) {
+        return;
+    }
+    const psre_m042_rect_t *d = &L->dialog;
+    int32_t line = line_height();
+    fill(d->x + 4, d->y + 4, d->w, d->h, RGB(200, 200, 200)); /* shadow */
+    fill(d->x, d->y, d->w, d->h, C_WINDOW);
+    frame(d->x, d->y, d->w, d->h, C_BORDER);
+    fill(d->x, d->y, d->w, 3, busy ? C_ACCENT : RGB(196, 43, 28));
+    int32_t tx = d->x + 16, tw = d->w - 32, y = d->y + 14;
+    char msg[192];
+    if (!busy) {
+        scopy(msg, "Delete ", sizeof msg);
+        char items[24];
+        items_text(state.selected_count, items, sizeof items);
+        sappend(msg, items, sizeof msg);
+        sappend(msg, "?", sizeof msg);
+        text(msg, tx, y, tw, C_TEXT);
+        y += line + 10;
+        if (state.selected_count == 1u && state.selected_valid) {
+            char buf[PSRE_FS_MAX_PATH];
+            scopy(msg, "\"", sizeof msg);
+            for (uint32_t i = 0; i < state.item_count; ++i) {
+                if (is_marked(order[i])) {
+                    sappend(msg, item_name(order[i], buf, sizeof buf), sizeof msg);
+                    break;
+                }
+            }
+            sappend(msg, "\"", sizeof msg);
+            text(msg, tx, y, tw, C_TEXT_2);
+        }
+        y += line + 6;
+        text(state.selected_count == 1u ? "It is removed from the USB stick for good"
+                                        : "They are removed from the USB stick for good",
+             tx, y, tw, C_TEXT_2);
+        text("(a folder with everything in it).", tx, y + line + 2, tw, C_TEXT_2);
+        draw_dialog_button(&L->dialog_ok, "Delete", true, point_in(&L->dialog_ok, mx, my));
+        draw_dialog_button(&L->dialog_cancel, "Cancel", false, point_in(&L->dialog_cancel, mx, my));
+        return;
+    }
+    const psre_copy_status_t *cs = psre_copy_get_status();
+    scopy(msg, "Pasting ", sizeof msg);
+    char n[24];
+    items_text(psre_clip_count(), n, sizeof n);
+    sappend(msg, n, sizeof msg);
+    sappend(msg, " to ", sizeof msg);
+    const psre_fs_volume_info_t *v = mounted_volume();
+    if (v && v->letter) {
+        char drive[3] = {v->letter, ':', 0};
+        sappend(msg, drive, sizeof msg);
+    }
+    sappend(msg, state.path, sizeof msg);
+    text(msg, tx, y, tw, C_TEXT);
+    y += line + 10;
+    if (cs->state == PSRE_COPY_COUNTING) {
+        scopy(msg, "Counting files... ", sizeof msg);
+        append_u64(msg, cs->total_files, true, sizeof msg);
+    } else {
+        msg[0] = 0;
+        append_u64(msg, cs->done_files, true, sizeof msg);
+        sappend(msg, " of ", sizeof msg);
+        append_u64(msg, cs->total_files, true, sizeof msg);
+        sappend(msg, " files - ", sizeof msg);
+        char a[32], b[32];
+        size_human(cs->done_bytes, a, sizeof a);
+        size_human(cs->total_bytes, b, sizeof b);
+        sappend(msg, a, sizeof msg);
+        sappend(msg, " of ", sizeof msg);
+        sappend(msg, b, sizeof msg);
+    }
+    text(msg, tx, y, tw, C_TEXT_2);
+    y += line + 8;
+    int32_t bar_h = 6;
+    fill(tx, y, tw, bar_h, RGB(220, 220, 220));
+    if (cs->state == PSRE_COPY_COPYING && cs->total_bytes) {
+        int32_t filled = (int32_t)((uint64_t)tw * cs->done_bytes / cs->total_bytes);
+        fill(tx, y, filled > tw ? tw : filled, bar_h, C_ACCENT);
+    } else if (cs->state == PSRE_COPY_COPYING && cs->total_files) {
+        int32_t filled = (int32_t)((uint64_t)tw * cs->done_files / cs->total_files);
+        fill(tx, y, filled > tw ? tw : filled, bar_h, C_ACCENT);
+    }
+    y += bar_h + 8;
+    text(cs->current, tx, y, tw, C_TEXT_2);
+    draw_dialog_button(&L->dialog_cancel, "Cancel", false, point_in(&L->dialog_cancel, mx, my));
 }
 
 static void draw_this_pc(const psre_m042_layout_t *L, int32_t mx, int32_t my) {
@@ -1766,7 +2379,11 @@ static void menu_label(menu_action_t a, char *out, uint32_t cap) {
                                    "Clear queue",
                                    "Sort by Name",
                                    "Sort by Type",
-                                   "Sort by Size"};
+                                   "Sort by Size",
+                                   "Copy",
+                                   "Paste",
+                                   "New folder",
+                                   "Delete"};
     scopy(out, labels[a], cap);
 }
 
@@ -1825,6 +2442,7 @@ bool psre_m042_render_window(psre_m034_window_id_t window) {
     if (!alive(&wi, &cw, &ch) || wi.id != window) {
         return true;
     }
+    sync_copy();
     psre_m042_layout_t L;
     compute_layout(cw, ch, &L);
     if (state.visible_rows != L.visible_rows) {
@@ -1847,6 +2465,8 @@ bool psre_m042_render_window(psre_m034_window_id_t window) {
     } else {
         draw_details(&L, mx, my);
     }
+    draw_name_box(&L);
+    draw_dialog(&L, mx, my);
     draw_status(&L);
     draw_menu(&L, mx, my);
     return true;
@@ -1861,15 +2481,29 @@ static void open_menu(int32_t x, int32_t y, bool on_item) {
         if (state.view == PSRE_M042_QUEUE) {
             menu_items[menu_count++] = MENU_EXPORT;
             menu_items[menu_count++] = MENU_CLEAR;
-        } else if (state.view == PSRE_M042_THIS_PC || item_is_dir(raw)) {
+        } else if (state.view == PSRE_M042_THIS_PC) {
             menu_items[menu_count++] = MENU_OPEN;
             menu_items[menu_count++] = MENU_PROPERTIES;
         } else {
-            menu_items[menu_count++] = MENU_STAGE;
-            menu_items[menu_count++] = MENU_QUEUE_ADD;
+            if (item_is_dir(raw) && state.selected_count <= 1u) {
+                menu_items[menu_count++] = MENU_OPEN;
+            } else if (!item_is_dir(raw) && state.selected_count <= 1u) {
+                menu_items[menu_count++] = MENU_STAGE;
+                menu_items[menu_count++] = MENU_QUEUE_ADD;
+            }
+            menu_items[menu_count++] = MENU_COPY;
+            if (psre_m042_command_enabled(PSRE_M042_CMD_DELETE)) {
+                menu_items[menu_count++] = MENU_DELETE;
+            }
             menu_items[menu_count++] = MENU_PROPERTIES;
         }
     } else {
+        if (psre_m042_command_enabled(PSRE_M042_CMD_PASTE)) {
+            menu_items[menu_count++] = MENU_PASTE;
+        }
+        if (psre_m042_command_enabled(PSRE_M042_CMD_NEW_FOLDER)) {
+            menu_items[menu_count++] = MENU_NEW_FOLDER;
+        }
         menu_items[menu_count++] = MENU_REFRESH;
         if (state.view != PSRE_M042_THIS_PC) {
             menu_items[menu_count++] = MENU_SORT_NAME;
@@ -1905,6 +2539,18 @@ static void run_menu(menu_action_t a) {
             break;
         case MENU_CLEAR:
             (void)psre_m042_run_command(PSRE_M042_CMD_QUEUE_CLEAR);
+            break;
+        case MENU_COPY:
+            (void)psre_m042_copy_selected();
+            break;
+        case MENU_PASTE:
+            (void)psre_m042_run_command(PSRE_M042_CMD_PASTE);
+            break;
+        case MENU_NEW_FOLDER:
+            (void)psre_m042_run_command(PSRE_M042_CMD_NEW_FOLDER);
+            break;
+        case MENU_DELETE:
+            (void)psre_m042_run_command(PSRE_M042_CMD_DELETE);
             break;
         case MENU_SORT_NAME:
         case MENU_SORT_TYPE:
@@ -2013,6 +2659,9 @@ static void commit_address(void) {
         for (uint32_t i = 0; i < state.volume_count && i < PSRE_FS_MAX_VOLUMES; ++i) {
             if (volumes[i].letter == letter) {
                 found = true;
+                if (drives_in_use(i)) {
+                    return;
+                }
                 if (!volumes[i].mounted && !psre_fs_mount_scanned(i)) {
                     set_notice("That drive could not be opened.");
                     update_status_text();
@@ -2055,6 +2704,42 @@ static void select_and_show(uint32_t index) {
 
 static bool handle_key(const psre_input_event_t *e, const psre_m042_layout_t *L) {
     bool ctrl = (e->modifiers & MOD_CTRL) != 0, alt = (e->modifiers & MOD_ALT) != 0;
+    bool shift = (e->modifiers & MOD_SHIFT) != 0;
+    bool once = e->type != PSRE_INPUT_KEY_REPEAT; /* actions never repeat while a key is held */
+    if (psre_copy_busy()) {                       /* the progress panel: only Esc (cancel) */
+        if (e->code == KEY_ESC) {
+            psre_copy_cancel();
+        }
+        return true;
+    }
+    if (state.confirm_delete) {
+        if ((e->code == KEY_ENTER || e->code == KEY_Y) && once) {
+            (void)psre_m042_delete_selected();
+        } else if (e->code == KEY_ESC || e->code == KEY_N) {
+            state.confirm_delete = false;
+        }
+        return true;
+    }
+    if (state.naming_folder) {
+        if (e->code == KEY_ENTER && once) {
+            char name[PSRE_FS_NAME_MAX];
+            scopy(name, state.new_folder_name, sizeof name);
+            (void)psre_m042_new_folder(name);
+        } else if (e->code == KEY_ESC) {
+            state.naming_folder = false;
+            notice_now("");
+        } else {
+            if (name_fresh && (e->code == KEY_BACKSPACE || (e->character >= 0x20 && e->character < 0x7F))) {
+                state.new_folder_name[0] = 0; /* like Windows: the selected suggestion is replaced */
+                name_fresh = false;
+                if (e->code == KEY_BACKSPACE) {
+                    return true;
+                }
+            }
+            (void)type_char(state.new_folder_name, sizeof state.new_folder_name, e);
+        }
+        return true;
+    }
     if (state.menu_open) {
         if (e->code == KEY_ESC) {
             state.menu_open = false;
@@ -2098,6 +2783,41 @@ static bool handle_key(const psre_input_event_t *e, const psre_m042_layout_t *L)
         }
         return true;
     }
+    if (ctrl && e->code == KEY_A) {
+        return psre_m042_select_all() || true;
+    }
+    if (ctrl && e->code == KEY_C) {
+        return !once || psre_m042_copy_selected() || true;
+    }
+    if (ctrl && e->code == KEY_V) {
+        return !once || psre_m042_paste() || true;
+    }
+    if (ctrl && shift && e->code == KEY_N && !once) {
+        return true;
+    }
+    if (ctrl && shift && e->code == KEY_N) {
+        if (psre_m042_command_enabled(PSRE_M042_CMD_NEW_FOLDER)) {
+            (void)psre_m042_run_command(PSRE_M042_CMD_NEW_FOLDER);
+        } else {
+            char reason[96];
+            notice_now(state.view != PSRE_M042_FILES ? "Open a folder on a USB stick (FAT32) first."
+                       : psre_copy_target_ok(reason) ? "A paste is running."
+                                                     : reason);
+        }
+        return true;
+    }
+    if (e->code == KEY_DELETE) {
+        if (!once) {
+            return true;
+        }
+        if (psre_m042_command_enabled(PSRE_M042_CMD_DELETE)) {
+            (void)psre_m042_run_command(PSRE_M042_CMD_DELETE);
+        } else if (state.view == PSRE_M042_FILES && state.selected_count) {
+            char reason[96];
+            notice_now(psre_copy_target_ok(reason) ? "A paste is running." : reason);
+        }
+        return true;
+    }
     if (alt && e->code == KEY_LEFT) {
         return psre_m042_back() || true;
     }
@@ -2121,6 +2841,7 @@ static bool handle_key(const psre_input_event_t *e, const psre_m042_layout_t *L)
                 (void)psre_m042_set_filter("");
             } else {
                 state.selected_valid = false;
+                clear_marks();
                 update_status_text();
             }
             return true;
@@ -2189,6 +2910,29 @@ static void click_crumb(const crumb_t *c) {
 }
 
 static bool handle_left_click(const psre_m042_layout_t *L, int32_t x, int32_t y) {
+    if (psre_copy_busy()) {
+        if (point_in(&L->dialog_cancel, x, y)) {
+            psre_copy_cancel();
+        }
+        return true;
+    }
+    if (state.confirm_delete) {
+        if (point_in(&L->dialog_ok, x, y)) {
+            (void)psre_m042_delete_selected();
+        } else if (point_in(&L->dialog_cancel, x, y) || !point_in(&L->dialog, x, y)) {
+            state.confirm_delete = false;
+        }
+        return true;
+    }
+    if (state.naming_folder) {
+        if (point_in(&L->name_box, x, y)) {
+            return true;
+        }
+        char name[PSRE_FS_NAME_MAX]; /* a click elsewhere creates the folder, as in Windows */
+        scopy(name, state.new_folder_name, sizeof name);
+        (void)psre_m042_new_folder(name);
+        return true;
+    }
     if (state.menu_open) {
         psre_m042_rect_t r;
         menu_rect(L, &r);
@@ -2294,8 +3038,19 @@ static bool handle_left_click(const psre_m042_layout_t *L, int32_t x, int32_t y)
         uint32_t i = item_at(L, x, y);
         if (i == UINT32_MAX) {
             state.selected_valid = false;
+            clear_marks();
             update_status_text();
             return true;
+        }
+        const psre_m030_status_t *input = psre_m030_get_status();
+        uint8_t mods = input ? input->modifiers : 0u;
+        if (state.view == PSRE_M042_FILES && (mods & MOD_CTRL)) {
+            last_click_item = UINT32_MAX;
+            return psre_m042_select_toggle(i) || true;
+        }
+        if (state.view == PSRE_M042_FILES && (mods & MOD_SHIFT)) {
+            last_click_item = UINT32_MAX;
+            return psre_m042_select_range(i) || true;
         }
         uint64_t now = psre_pit_ticks();
         bool double_click = i == last_click_item && now - last_click_tick <= DOUBLE_CLICK;
@@ -2323,6 +3078,7 @@ bool psre_m042_handle_event(const psre_input_event_t *e) {
         }
         return false;
     }
+    sync_copy();
     psre_m042_layout_t L;
     compute_layout(cw, ch, &L);
     state.visible_rows = L.visible_rows;
@@ -2340,12 +3096,20 @@ bool psre_m042_handle_event(const psre_input_event_t *e) {
             if (e->code == 1u) {
                 handled = handle_left_click(&L, x, y);
             } else if (e->code == 2u) {
+                if (psre_copy_busy() || state.confirm_delete || state.naming_folder) {
+                    handled = true;
+                    break;
+                }
                 uint32_t i = point_in(&L.list, x, y) ? item_at(&L, x, y) : UINT32_MAX;
                 if (point_in(&L.list, x, y)) {
-                    if (i != UINT32_MAX) {
+                    if (i != UINT32_MAX && psre_m042_is_selected(i)) {
+                        state.selected_index = i; /* keep a multiple selection */
+                        update_status_text();
+                    } else if (i != UINT32_MAX) {
                         (void)psre_m042_select(i);
                     } else {
                         state.selected_valid = false;
+                        clear_marks();
                         update_status_text();
                     }
                     open_menu(x, y, i != UINT32_MAX);
@@ -2405,6 +3169,9 @@ bool psre_m042_initialize(psre_m038_container_id_t container) {
     scopy(state.path, "/", sizeof state.path);
     history_len = history_pos = 0;
     scroll_drag = false;
+    clear_marks();
+    anchor_index = 0;
+    copy_changes_seen = psre_copy_get_status()->changes;
     last_click_item = UINT32_MAX;
     reselect_name[0] = 0;
     state.initialized = true;

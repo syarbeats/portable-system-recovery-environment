@@ -25,6 +25,9 @@ typedef struct {
     psre_m049_stage_t stage;
     uint32_t enumeration_failures, event_polls, events_dispatched;
     uint32_t rescans, hotplug_added, hotplug_removed;
+    bool storage_ready; /* a USB stick (mass storage) is set up for M047 */
+    uint8_t storage_port, storage_slot;
+    uint32_t storage_added, storage_removed;
 } psre_m049_status_t;
 
 /* Compile with -DPSRE_M049_ENABLE_AUTOSTART=1 to enable xHCI takeover and
@@ -36,6 +39,7 @@ typedef enum {
     PSRE_M049_PORT_EMPTY = 0,
     PSRE_M049_PORT_INPUT,
     PSRE_M049_PORT_NOT_HID,
+    PSRE_M049_PORT_STORAGE, /* a USB stick, set up for M047 (copy & paste target, read-only source) */
     PSRE_M049_PORT_FAIL_RESET,
     PSRE_M049_PORT_FAIL_SLOT,
     PSRE_M049_PORT_FAIL_ADDRESS,

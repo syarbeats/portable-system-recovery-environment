@@ -5,6 +5,12 @@
 #include <string.h>
 static psre_m046_status_t bot = {.initialized = true};
 static uint32_t last_lba, last_blocks;
+static int unit_attention, sense_calls; /* a freshly plugged stick: TEST UNIT READY fails this many times */
+static uint64_t ticks;
+
+uint64_t psre_pit_ticks(void) {
+    return ticks++;
+}
 
 const psre_m046_status_t *psre_m046_get_status(void) {
     return &bot;
@@ -25,6 +31,16 @@ psre_m044_result_t psre_m046_scsi(psre_m044_scsi_op_t op, uint8_t lun, uint32_t 
         return PSRE_M044_OK;
     }
     if (op == PSRE_M044_SCSI_TEST_UNIT_READY) {
+        if (unit_attention > 0) {
+            --unit_attention;
+            return PSRE_M044_FAILED; /* CHECK CONDITION */
+        }
+        return PSRE_M044_OK;
+    }
+    if (op == PSRE_M044_SCSI_REQUEST_SENSE) {
+        ++sense_calls;
+        memset(data, 0, 18);
+        *actual = 18;
         return PSRE_M044_OK;
     }
     if (op == PSRE_M044_SCSI_READ_CAPACITY10) {
@@ -62,6 +78,13 @@ void serial_write_char(char c) {
 }
 
 int main(void) {
+    /* unit attention after a (re)plug: sense is read and TEST UNIT READY is asked again */
+    unit_attention = 2;
+    assert(psre_m047_initialize(0) && sense_calls == 2 && psre_m047_get_status()->ready);
+    unit_attention = 1000; /* never ready: gives up */
+    assert(!psre_m047_initialize(0) && !psre_m047_get_status()->ready);
+    unit_attention = 0;
+    psre_m047_detach();
     assert(psre_m047_initialize(0));
     const psre_m047_status_t *s = psre_m047_get_status();
     assert(s->ready && s->sectors == 256 && s->block_size == 512);

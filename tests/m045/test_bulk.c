@@ -70,6 +70,13 @@ void serial_write_char(char c) {
     (void)c;
 }
 
+static unsigned forwarded;
+
+void psre_m022_handle_event(const psre_xhci_trb_t *event) {
+    (void)event;
+    ++forwarded; /* events that were not for the bulk endpoint go to the HID engine */
+}
+
 int main(void) {
     uint8_t out[32], in[32];
     uint32_t actual = 0;
@@ -84,5 +91,13 @@ int main(void) {
     assert(psre_m045_get_status()->configured_endpoints == 2);
     assert(psre_m045_get_status()->transfers == 2);
     assert(psre_m045_get_endpoint_status(0x81)->in);
+    /* The transfer ring wraps (Link TRB): far more than 255 transfers on one endpoint keep working. */
+    for (int i = 0; i < 1000; ++i) {
+        assert(psre_m045_bulk_transfer(0x02, out, sizeof(out), 10, &actual) && actual == 32);
+    }
+    assert(psre_m045_get_status()->transfers == 1002 && forwarded >= 1000);
+    /* an unplugged stick: its endpoints are forgotten and can be set up again */
+    psre_m045_forget_slot(1);
+    assert(!psre_m045_get_endpoint_status(0x02) && psre_m045_configure_bulk_endpoint(0x02, 512));
     return 0;
 }
