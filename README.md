@@ -151,6 +151,20 @@ date                 # show date, time, time zone and RTC details
 
 To make it permanent, build with `make PSRE_TZ=+07:00 iso`, or put `cmdline: tz=+07:00` in `limine.conf`. `make run` starts QEMU with `-rtc base=localtime`, so the clock matches your computer with the default setting; `make run QEMU_RTC="-rtc base=utc" PSRE_TZ=+07:00` simulates a UTC clock. See docs/M072_CLOCK.md.
 
+## Network (wired Ethernet)
+
+PSRE drives the Realtek RTL8111/8168 Gigabit Ethernet chip found on most PC motherboards (PCI 10EC:8168; also 8161, 8169) and has a small IPv4 stack: DHCP, ping, DNS, TCP and HTTP downloads. Networking stays off until you start it, and PSRE runs no server. In the Terminal:
+
+```
+net up                              # get an address from the router (DHCP)
+ping 8.8.8.8
+nslookup example.com
+http http://example.com/            # show a page (http:// only; no HTTPS yet)
+wget http://example.com/file.zip    # save onto the USB stick (FAT32)
+```
+
+`make run` includes QEMU's RTL8139 (driven by the same code) on QEMU's user network; the host is 10.0.2.2. Details and limits: docs/M078_NETWORK.md.
+
 ## Copy files to a USB stick
 
 PSRE can copy files and whole folders from the PC's drives onto a **USB stick formatted FAT32**, the only kind of drive it writes to (the PC's disks stay read-only). In File Explorer, select files on a drive and choose **Copy** (Ctrl+C; Ctrl+click and Shift+click select several, Ctrl+A all), open the stick under This PC and choose **Paste** (Ctrl+V). A panel shows the progress and can cancel. On the stick, **New folder** (Ctrl+Shift+N) and **Delete** (Del, after a confirmation) work too. Nothing on the stick is replaced: an existing name gets " (2)", an existing folder is merged. The stick is found automatically when it is plugged in, before or after boot.

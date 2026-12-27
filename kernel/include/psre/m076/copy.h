@@ -57,6 +57,12 @@ bool psre_copy_mkdir(const char *dir, const char *name, char created[128]);
 /* Deletes files or folders (with everything in them) on the mounted USB FAT32 drive. */
 bool psre_copy_delete(const char *const *paths, uint32_t count, uint32_t *deleted);
 
+/* Saving one new file onto the open USB stick (FAT32) piece by piece, e.g. a download (M078). The name
+   gets " (2)" if it exists. end(true) keeps it, end(false) removes what was written. */
+bool psre_copy_save_begin(const char *path, char saved_as[PSRE_COPY_PATH_MAX]);
+bool psre_copy_save_write(const void *data, uint32_t length);
+bool psre_copy_save_end(bool keep);
+
 bool psre_copy_step(uint32_t budget_ticks);
 bool psre_copy_busy(void);
 void psre_copy_cancel(void);

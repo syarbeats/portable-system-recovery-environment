@@ -165,6 +165,13 @@ __attribute__((noreturn)) void psre_kernel_main(void) {
     psre_m013_initialize();
     psre_m054_boot_ui_step("PCI configuration and MMIO services", "OK");
 
+    /* M077/M078: wired network card (Realtek RTL8111/8168) and the network stack; off until "net up". */
+    {
+        extern void psre_net_boot_initialize(void);
+        psre_net_boot_initialize();
+        psre_m054_boot_ui_step("Network card (Realtek RTL8111/8168)", "INFO");
+    }
+
     /* M014: read-only live xHCI BAR capability discovery. */
     psre_m014_initialize();
     psre_m054_boot_ui_step("xHCI capability discovery", "OK");

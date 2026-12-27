@@ -390,6 +390,91 @@ bool psre_copy_mkdir(const char *dir, const char *name, char created[128]) {
     return ok;
 }
 
+static psre_fatw_file_t save_file;
+static bool save_open;
+
+bool psre_copy_save_begin(const char *path, char saved_as[PSRE_COPY_PATH_MAX]) {
+    char reason[96];
+    st.message[0] = 0;
+    if (saved_as) {
+        saved_as[0] = 0;
+    }
+    if (save_open || !path || !path[0]) {
+        set_message(save_open ? "A file is already being saved" : "No file name", "");
+        return false;
+    }
+    if (psre_fs_claimed_by()) {
+        set_message("The drives are in use (malware scan or paste)", "");
+        return false;
+    }
+    if (!open_target(reason)) {
+        set_message(reason, "");
+        return false;
+    }
+    char dir[PSRE_COPY_PATH_MAX], name[PSRE_COPY_PATH_MAX], clean[PSRE_FATW_NAME_MAX],
+        unique[PSRE_FATW_NAME_MAX];
+    split(path, dir, name);
+    psre_fatw_clean_name(name, clean);
+    uint32_t parent;
+    if (!clean[0] || !psre_fatw_resolve_dir(dir, &parent) || !psre_fatw_unique_name(parent, clean, unique) ||
+        !psre_fatw_file_begin(&save_file, parent, unique)) {
+        set_message("Cannot save: ", psre_fatw_get_status()->error[0] ? psre_fatw_get_status()->error
+                                                                      : "the folder does not exist");
+        (void)psre_fatw_close();
+        refresh_target();
+        return false;
+    }
+    if (!psre_fs_claim("copy")) {
+        psre_fatw_file_abort(&save_file);
+        (void)psre_fatw_close();
+        set_message("The drives are in use", "");
+        return false;
+    }
+    save_open = true;
+    if (saved_as) {
+        scopy(saved_as, PSRE_COPY_PATH_MAX, dir);
+        if (slen(saved_as) > 1u) {
+            sappend(saved_as, PSRE_COPY_PATH_MAX, "/");
+        }
+        sappend(saved_as, PSRE_COPY_PATH_MAX, unique);
+    }
+    return true;
+}
+
+bool psre_copy_save_write(const void *data, uint32_t length) {
+    if (!save_open) {
+        return false;
+    }
+    if (!length) {
+        return true;
+    }
+    if (!psre_fatw_file_write(&save_file, data, length)) {
+        set_message("Write failed: ", psre_fatw_get_status()->error);
+        return false;
+    }
+    return true;
+}
+
+bool psre_copy_save_end(bool keep) {
+    if (!save_open) {
+        return false;
+    }
+    save_open = false;
+    bool ok = true;
+    if (keep) {
+        ok = psre_fatw_file_end(&save_file);
+        if (!ok) {
+            set_message("Saving failed: ", psre_fatw_get_status()->error);
+        }
+    } else {
+        psre_fatw_file_abort(&save_file);
+    }
+    ok = psre_fatw_close() && ok;
+    refresh_target();
+    psre_fs_release("copy");
+    return ok && keep;
+}
+
 bool psre_copy_delete(const char *const *paths, uint32_t count, uint32_t *deleted) {
     char reason[96];
     if (deleted) {

@@ -1,3 +1,17 @@
+## Build 4.9.36 — Wired network (Realtek RTL8168)
+PSRE can use the PC's wired Ethernet port: DHCP, ping, DNS, HTTP pages and downloads onto the USB stick.
+- M077 (new) Realtek RTL8111/8168/8169 driver (PCI 10EC:8168, 8161, 8169), also RTL8139 in C+ mode (QEMU):
+  PCI power state D0, MMIO, reset, MAC, 32/64-descriptor rings, polled transmit/receive, PHY power-up and
+  auto-negotiation (PHYAR, or OCP on RTL8168g and later), link speed/duplex, chip version names.
+- M078 (new) IPv4 stack: Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP client with renewal, DNS resolver (CNAME,
+  NXDOMAIN, two servers), TCP client (retransmission, windows, FIN/RST), HTTP/1.0 client (redirects, chunked).
+  Runs no server; off until "net up".
+- Terminal commands: net [up|down|static], ping, nslookup, http, wget (saves onto the USB stick).
+- M076: psre_copy_save_begin/write/end to save a file piece by piece onto the stick.
+- make run attaches QEMU's RTL8139 on user networking (QEMU_NET=).
+- Tests: tests/m077 (driver vs chip model), tests/m078 (stack on a simulated lossy network). All 49 test
+  scripts pass. Not yet tried on a real RTL8168.
+
 ## Build 4.9.35 — Copy and paste to USB sticks
 File Explorer can copy files and whole folders from any drive onto a USB stick formatted FAT32, the only kind
 of drive PSRE writes to (the PC's disks stay read-only).
