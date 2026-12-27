@@ -2,6 +2,7 @@
 #include <psre/m072/clock.h>
 #include <psre/m073/scan.h>
 #include <psre/m076/copy.h>
+#include <psre/m078/net.h>
 #include <psre/m006/fs.h>
 #include <psre/m043/process.h>
 #include <psre/m044/msc.h>
@@ -146,6 +147,10 @@ static void help(void) {
         "  mkdir PATH    new folder on the open USB stick (FAT32)\n"
         "  del P [P..]   delete files/folders on the open USB stick (FAT32)\n"
         "  clip [clear]  show (or clear) the clipboard\n"
+        "  net [up|down|static ...]  network card and address (up = DHCP)\n"
+        "  ping HOST [N] / nslookup NAME   test the network\n"
+        "  http URL      show a web page (http:// only)\n"
+        "  wget URL [PATH]  download onto the USB stick (FAT32)\n"
         "  date          show the date, time and time zone (also: time)\n"
         "  timezone [Z]  show or set the time zone, e.g. timezone +07:00 (UTC, -05:00, +0530)\n"
         "  rtc-sync      read the CMOS real-time clock again\n"
@@ -388,6 +393,8 @@ void psre_m006_execute(const char *input) {
         } else {
             serial_write("[M053] Port scan incomplete or Hub not probed.\n");
         }
+    } else if (psre_net_command(cmd, arg)) {
+        /* net / ping / nslookup / http / wget (M078) */
     } else if (psre_copy_command(cmd, arg)) {
         /* copy / paste / mkdir / del / clip (M076) */
     } else if (equal(cmd, "scan")) {

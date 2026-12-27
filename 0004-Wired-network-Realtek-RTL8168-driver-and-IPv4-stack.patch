@@ -1,0 +1,4794 @@
+From 67d8140d625af5d67908bad7157d10ac5e2e5016 Mon Sep 17 00:00:00 2001
+From: syarbeats <srf.hidayat@gmail.com>
+Date: Sun, 20 Dec 2026 10:42:08 +0700
+Subject: [PATCH] Wired network: Realtek RTL8168 driver and IPv4 stack (4.9.36)
+
+PSRE can use the PC's wired Ethernet port: DHCP, ping, DNS, HTTP pages
+and downloads onto the USB stick. HTTPS is not supported yet.
+
+- M077: Realtek RTL8111/8168/8169 driver (PCI 10EC:8168, 8161, 8169),
+  also RTL8139 in C+ mode as emulated by QEMU; polled rings, PCI D0,
+  PHY power-up (PHYAR or OCP), link status
+- M078: Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP client with renewal,
+  DNS resolver, TCP client, HTTP/1.0 client (redirects, chunked)
+- terminal: net [up|down|static], ping, nslookup, http, wget
+- M076: streamed save onto the USB stick for downloads
+- make run attaches QEMU's RTL8139 on user networking
+- tests/m077 (chip model) and tests/m078 (simulated lossy network)
+---
+ CHANGELOG.md                    |   14 +
+ CHANGELOG_4.9.36.md             |    4 +
+ Makefile                        |    9 +-
+ README.md                       |   14 +
+ docs/M078_NETWORK.md            |   95 ++
+ kernel/include/psre/m076/copy.h |    6 +
+ kernel/include/psre/m077/nic.h  |   54 ++
+ kernel/include/psre/m078/net.h  |   86 ++
+ kernel/include/psre/version.h   |    6 +-
+ kernel/src/m006/cli.c           |    7 +
+ kernel/src/m076/copy.c          |   85 ++
+ kernel/src/m077/rtl8168.c       |  590 +++++++++++++
+ kernel/src/m078/http.c          |  459 ++++++++++
+ kernel/src/m078/net.c           | 1431 +++++++++++++++++++++++++++++++
+ kernel/src/m078/net_boot.c      |   56 ++
+ kernel/src/m078/net_cmd.c       |  575 +++++++++++++
+ kernel/src/main.c               |    7 +
+ limine.conf                     |    2 +-
+ tests/m077/run_host_tests.sh    |    8 +
+ tests/m077/test_nic.c           |  312 +++++++
+ tests/m078/run_host_tests.sh    |    9 +
+ tests/m078/test_net.c           |  708 +++++++++++++++
+ 22 files changed, 4530 insertions(+), 7 deletions(-)
+ create mode 100644 CHANGELOG_4.9.36.md
+ create mode 100644 docs/M078_NETWORK.md
+ create mode 100644 kernel/include/psre/m077/nic.h
+ create mode 100644 kernel/include/psre/m078/net.h
+ create mode 100644 kernel/src/m077/rtl8168.c
+ create mode 100644 kernel/src/m078/http.c
+ create mode 100644 kernel/src/m078/net.c
+ create mode 100644 kernel/src/m078/net_boot.c
+ create mode 100644 kernel/src/m078/net_cmd.c
+ create mode 100644 tests/m077/run_host_tests.sh
+ create mode 100644 tests/m077/test_nic.c
+ create mode 100644 tests/m078/run_host_tests.sh
+ create mode 100644 tests/m078/test_net.c
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7cf4303..bcd494e 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,3 +1,17 @@
++## Build 4.9.36 — Wired network (Realtek RTL8168)
++PSRE can use the PC's wired Ethernet port: DHCP, ping, DNS, HTTP pages and downloads onto the USB stick.
++- M077 (new) Realtek RTL8111/8168/8169 driver (PCI 10EC:8168, 8161, 8169), also RTL8139 in C+ mode (QEMU):
++  PCI power state D0, MMIO, reset, MAC, 32/64-descriptor rings, polled transmit/receive, PHY power-up and
++  auto-negotiation (PHYAR, or OCP on RTL8168g and later), link speed/duplex, chip version names.
++- M078 (new) IPv4 stack: Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP client with renewal, DNS resolver (CNAME,
++  NXDOMAIN, two servers), TCP client (retransmission, windows, FIN/RST), HTTP/1.0 client (redirects, chunked).
++  Runs no server; off until "net up".
++- Terminal commands: net [up|down|static], ping, nslookup, http, wget (saves onto the USB stick).
++- M076: psre_copy_save_begin/write/end to save a file piece by piece onto the stick.
++- make run attaches QEMU's RTL8139 on user networking (QEMU_NET=).
++- Tests: tests/m077 (driver vs chip model), tests/m078 (stack on a simulated lossy network). All 49 test
++  scripts pass. Not yet tried on a real RTL8168.
++
+ ## Build 4.9.35 — Copy and paste to USB sticks
+ File Explorer can copy files and whole folders from any drive onto a USB stick formatted FAT32, the only kind
+ of drive PSRE writes to (the PC's disks stay read-only).
+diff --git a/CHANGELOG_4.9.36.md b/CHANGELOG_4.9.36.md
+new file mode 100644
+index 0000000..9d76593
+--- /dev/null
++++ b/CHANGELOG_4.9.36.md
+@@ -0,0 +1,4 @@
++# Build 4.9.36 — Wired network (Realtek RTL8168)
++Driver for the Realtek RTL8111/8168 Gigabit Ethernet chip (M077) and a small IPv4 stack (M078): DHCP, ping,
++DNS, TCP and HTTP. Terminal commands net, ping, nslookup, http and wget (downloads onto the USB stick).
++HTTPS is not supported yet. See CHANGELOG.md and docs/M078_NETWORK.md.
+diff --git a/Makefile b/Makefile
+index 0f627ce..34037de 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,4 +1,4 @@
+-# PSRE Integrated Build 4.9.35: M001-M058 (version defined in kernel/include/psre/version.h)
++# PSRE Integrated Build 4.9.36: M001-M058 (version defined in kernel/include/psre/version.h)
+ # Required: x86_64-elf GCC/G++, GNU binutils, NASM.
+ 
+ CROSS ?= x86_64-elf-
+@@ -33,7 +33,7 @@ C_SOURCES := kernel/src/main.c kernel/src/serial.c kernel/src/limine_requests.c
+  kernel/src/memory_diag.c kernel/src/m003/cpu.c kernel/src/m003/idt.c \
+  kernel/src/m003/init.c kernel/src/m003/panic.c kernel/src/m003/pic.c \
+  kernel/src/m003/pit.c kernel/src/m004/pci.c kernel/src/m004/acpi.c \
+- kernel/src/m004/init.c kernel/src/m010/usb.c kernel/src/m011/xhci.c kernel/src/m012/xhci_caps.c kernel/src/m013/m013.c kernel/src/m014/xhci_live.c kernel/src/m015/xhci_init.c kernel/src/m016/usb_ports.c kernel/src/m017/usb_enum.c kernel/src/m018/usb_enumerate.c kernel/src/m019/usb_config.c kernel/src/m020/usb_device.c kernel/src/m021/hid.c kernel/src/m022/interrupt.c kernel/src/m023/keyboard.c kernel/src/m024/mouse.c kernel/src/m025/input.c kernel/src/m027/keyboard.c kernel/src/m028/mouse.c kernel/src/m029/layout.c kernel/src/m030/input.c kernel/src/m031/framebuffer.c kernel/src/m032/graphics.c kernel/src/m033/font.c kernel/src/m034/window.c kernel/src/m035/shell.c kernel/src/m036/app.c kernel/src/m037/widget.c kernel/src/m038/container.c kernel/src/m039/layout.c kernel/src/m040/controls.c kernel/src/m041/recovery_manager.c kernel/src/m042/file_explorer.c kernel/src/m043/process.c kernel/src/m044/msc.c kernel/src/m045/bulk.c kernel/src/m046/bot.c kernel/src/m047/block.c kernel/src/m048/boot.c kernel/src/m049/usb_gui.c kernel/src/m050/event_loop.c kernel/src/m050/device_manager.c kernel/src/m051/device_lifecycle.c kernel/src/m052/usb_hub.c kernel/src/m053/hub_driver.c kernel/src/m054/xhci_slots.c kernel/src/m054/boot_ui.c kernel/src/m055/input_service.c kernel/src/m056/diagnostics.c kernel/src/m057/diagnostics.c kernel/src/m058/diagnostics.c kernel/src/m061/terminal.c kernel/src/m062/ui3d.c kernel/src/m067/diag.c kernel/src/m068/ps2.c kernel/src/m068/ports.c kernel/src/m070/ahci.c kernel/src/m071/ntfs.c kernel/src/m071/volumes.c kernel/src/m072/clock.c kernel/src/m072/rtc.c kernel/src/m073/hash.c kernel/src/m073/pe.c kernel/src/m073/sigdb.c kernel/src/m073/heur.c kernel/src/m073/reg.c kernel/src/m073/scan.c kernel/src/m073/scan_boot.c kernel/src/m074/scan_app.c kernel/src/m075/fatw.c kernel/src/m076/copy.c kernel/src/m076/copy_boot.c kernel/src/m005/storage.c kernel/src/m005/fat32.c \
++ kernel/src/m004/init.c kernel/src/m010/usb.c kernel/src/m011/xhci.c kernel/src/m012/xhci_caps.c kernel/src/m013/m013.c kernel/src/m014/xhci_live.c kernel/src/m015/xhci_init.c kernel/src/m016/usb_ports.c kernel/src/m017/usb_enum.c kernel/src/m018/usb_enumerate.c kernel/src/m019/usb_config.c kernel/src/m020/usb_device.c kernel/src/m021/hid.c kernel/src/m022/interrupt.c kernel/src/m023/keyboard.c kernel/src/m024/mouse.c kernel/src/m025/input.c kernel/src/m027/keyboard.c kernel/src/m028/mouse.c kernel/src/m029/layout.c kernel/src/m030/input.c kernel/src/m031/framebuffer.c kernel/src/m032/graphics.c kernel/src/m033/font.c kernel/src/m034/window.c kernel/src/m035/shell.c kernel/src/m036/app.c kernel/src/m037/widget.c kernel/src/m038/container.c kernel/src/m039/layout.c kernel/src/m040/controls.c kernel/src/m041/recovery_manager.c kernel/src/m042/file_explorer.c kernel/src/m043/process.c kernel/src/m044/msc.c kernel/src/m045/bulk.c kernel/src/m046/bot.c kernel/src/m047/block.c kernel/src/m048/boot.c kernel/src/m049/usb_gui.c kernel/src/m050/event_loop.c kernel/src/m050/device_manager.c kernel/src/m051/device_lifecycle.c kernel/src/m052/usb_hub.c kernel/src/m053/hub_driver.c kernel/src/m054/xhci_slots.c kernel/src/m054/boot_ui.c kernel/src/m055/input_service.c kernel/src/m056/diagnostics.c kernel/src/m057/diagnostics.c kernel/src/m058/diagnostics.c kernel/src/m061/terminal.c kernel/src/m062/ui3d.c kernel/src/m067/diag.c kernel/src/m068/ps2.c kernel/src/m068/ports.c kernel/src/m070/ahci.c kernel/src/m071/ntfs.c kernel/src/m071/volumes.c kernel/src/m072/clock.c kernel/src/m072/rtc.c kernel/src/m073/hash.c kernel/src/m073/pe.c kernel/src/m073/sigdb.c kernel/src/m073/heur.c kernel/src/m073/reg.c kernel/src/m073/scan.c kernel/src/m073/scan_boot.c kernel/src/m074/scan_app.c kernel/src/m075/fatw.c kernel/src/m076/copy.c kernel/src/m076/copy_boot.c kernel/src/m077/rtl8168.c kernel/src/m078/net.c kernel/src/m078/http.c kernel/src/m078/net_cmd.c kernel/src/m078/net_boot.c kernel/src/m005/storage.c kernel/src/m005/fat32.c \
+  kernel/src/m005/init.c kernel/src/m006/fat32_fs.c kernel/src/m006/cli.c \
+  arch/x86_64/m003/gdt.c
+ CPP_SOURCES := kernel/src/subsystem.cpp
+@@ -128,9 +128,12 @@ QEMU_USB_DISK_ARG :=
+ ifneq ($(strip $(QEMU_USB_DISK)),)
+ QEMU_USB_DISK_ARG := -drive file=$(QEMU_USB_DISK),format=raw,if=none,id=psre_usb0 -device usb-storage,drive=psre_usb0
+ endif
++# Network card: QEMU's RTL8139, which PSRE drives in C+ mode with its RTL8168 driver, on QEMU's user-mode
++# network (the host is 10.0.2.2, DHCP and DNS come from QEMU). In PSRE: net up, ping 10.0.2.2, http ...
++QEMU_NET ?= -netdev user,id=psre_net0 -device rtl8139,netdev=psre_net0
+ run: iso
+ 	@command -v $(QEMU) >/dev/null || (echo "Missing QEMU executable: $(QEMU)"; exit 1)
+-	$(QEMU) -m $(QEMU_MEMORY) -cdrom $(BUILD)/psre.iso -boot d -serial stdio -no-reboot -no-shutdown $(QEMU_USB) $(QEMU_RTC) $(QEMU_DISK_ARG) $(QEMU_SATA_ARG) $(QEMU_USB_DISK_ARG) $(QEMU_EXTRA)
++	$(QEMU) -m $(QEMU_MEMORY) -cdrom $(BUILD)/psre.iso -boot d -serial stdio -no-reboot -no-shutdown $(QEMU_USB) $(QEMU_RTC) $(QEMU_NET) $(QEMU_DISK_ARG) $(QEMU_SATA_ARG) $(QEMU_USB_DISK_ARG) $(QEMU_EXTRA)
+ test-m032:
+ 	./tests/m032/run_host_tests.sh
+ test-m033:
+diff --git a/README.md b/README.md
+index 58c03c7..fc59489 100644
+--- a/README.md
++++ b/README.md
+@@ -148,6 +148,20 @@ date                 # show date, time, time zone and RTC details
+ 
+ To make it permanent, build with `make PSRE_TZ=+07:00 iso`, or put `cmdline: tz=+07:00` in `limine.conf`. `make run` starts QEMU with `-rtc base=localtime`, so the clock matches your computer with the default setting; `make run QEMU_RTC="-rtc base=utc" PSRE_TZ=+07:00` simulates a UTC clock. See docs/M072_CLOCK.md.
+ 
++## Network (wired Ethernet)
++
++PSRE drives the Realtek RTL8111/8168 Gigabit Ethernet chip found on most PC motherboards (PCI 10EC:8168; also 8161, 8169) and has a small IPv4 stack: DHCP, ping, DNS, TCP and HTTP downloads. Networking stays off until you start it, and PSRE runs no server. In the Terminal:
++
++```
++net up                              # get an address from the router (DHCP)
++ping 8.8.8.8
++nslookup example.com
++http http://example.com/            # show a page (http:// only; no HTTPS yet)
++wget http://example.com/file.zip    # save onto the USB stick (FAT32)
++```
++
++`make run` includes QEMU's RTL8139 (driven by the same code) on QEMU's user network; the host is 10.0.2.2. Details and limits: docs/M078_NETWORK.md.
++
+ ## Copy files to a USB stick
+ 
+ PSRE can copy files and whole folders from the PC's drives onto a **USB stick formatted FAT32**, the only kind of drive it writes to (the PC's disks stay read-only). In File Explorer, select files on a drive and choose **Copy** (Ctrl+C; Ctrl+click and Shift+click select several, Ctrl+A all), open the stick under This PC and choose **Paste** (Ctrl+V). A panel shows the progress and can cancel. On the stick, **New folder** (Ctrl+Shift+N) and **Delete** (Del, after a confirmation) work too. Nothing on the stick is replaced: an existing name gets " (2)", an existing folder is merged. The stick is found automatically when it is plugged in, before or after boot.
+diff --git a/docs/M078_NETWORK.md b/docs/M078_NETWORK.md
+new file mode 100644
+index 0000000..359ac8e
+--- /dev/null
++++ b/docs/M078_NETWORK.md
+@@ -0,0 +1,95 @@
++# M077/M078 — Wired network: Realtek RTL8111/8168 driver and IPv4 stack
++
++PSRE 4.9.36 can use the PC's wired Ethernet port to reach the local network and the internet: get an
++address by DHCP, ping, look up names (DNS), show web pages and download files (plain HTTP) onto the USB
++stick. HTTPS is not supported yet.
++
++## Supported cards
++
++| Card | PCI ID | Notes |
++|---|---|---|
++| Realtek RTL8111/8168 (all versions: b … h, ep, fp) | 10EC:8168, 10EC:8161 | "Realtek PCIe GbE Family Controller" in Windows |
++| Realtek RTL8169 | 10EC:8169 | older PCI Gigabit cards |
++| Realtek RTL8139C+ | 10EC:8139 | what QEMU emulates (`-device rtl8139`), for testing |
++
++To check which card a PC has: Windows Device Manager → Network adapters → the adapter → Properties →
++Details → Hardware Ids (`PCI\VEN_10EC&DEV_8168…`), or `net` in PSRE. Intel cards, Realtek RTL8125
++(2.5 GbE) and Wi-Fi are not supported.
++
++## Using it
++
++In the Terminal (desktop) or the serial console:
++
++```
++net                 card, link, address
++net up              switch the network on and get an address from the router (DHCP)
++ping 8.8.8.8        4 pings (ping HOST COUNT for more)
++nslookup example.com
++http http://example.com/              status, type, size and the first 1 KB of the page
++wget http://example.com/file.zip      save the file onto the USB stick (FAT32), in its top folder
++wget http://example.com/file.zip /Downloads/   or into a folder / under a name
++net static 192.168.1.50/24 192.168.1.1 8.8.8.8 address by hand (no DHCP)
++net down
++```
++
++`wget` opens the USB stick by itself if another drive is open. A file whose name exists gets " (2)". If
++the download fails, the partial file is removed.
++
++Networking stays off until `net up` or `net static`. PSRE runs no server: it answers ARP (needed to be
++reachable at all), sends a reset for TCP segments nobody asked for, and does not answer pings.
++
++In QEMU: `make run` now includes an RTL8139 on QEMU's user network (`QEMU_NET=` turns it off). The host
++is 10.0.2.2: `python3 -m http.server 8000` on the host, then `http http://10.0.2.2:8000/` in PSRE.
++
++## How it is built
++
++* **M077 driver** (`kernel/src/m077/rtl8168.c`): finds the card on PCI, wakes it from a power-saving
++  state (PCI PM D3 → D0, as Windows may leave it), maps the registers (MMIO BAR), resets the chip, reads the
++  MAC, sets up 32 transmit and 64 receive descriptors (2 KiB buffers, below 4 GiB), switches receiver and
++  transmitter on (own MAC, broadcast, multicast), masks all interrupts (polled). The chip version is read
++  from TxConfig (e.g. 0x541 = RTL8168h); from the RTL8168g on, the PHY is reached through OCP instead of
++  PHYAR. A PHY left powered down is powered up and auto-negotiation restarted. Link speed and duplex come
++  from PHYstatus. The same code drives the RTL8139 in C+ mode (same descriptor format; other poll
++  register).
++* **M078 stack** (`kernel/src/m078/net.c`, `http.c`, `net_cmd.c`, `net_boot.c`):
++  * Ethernet, ARP (16-entry cache, answers for our address), IPv4 (header checksum, no fragments, routing
++    to the gateway for other networks), ICMP echo, UDP (checksums both ways);
++  * DHCP client (discover/offer/request/ack with retries, broadcast replies, subnet mask, router, two DNS
++    servers, lease; renews at half the lease, gives the address up when it runs out);
++  * DNS resolver (A records, CNAME chains, compressed names, NXDOMAIN, asks the second server too);
++  * TCP client: 3-way handshake with MSS option, sliding receive window (64 KiB), in-order delivery (out of
++    order data is dropped and asked for again with a duplicate ACK), retransmission with doubling timeout,
++    window probes, FIN/RST handling; at most 2 connections;
++  * HTTP/1.0 GET with Host header; Content-Length, read-until-close and chunked bodies; up to 5 redirects;
++    a redirect to https:// is reported as such.
++  * Everything is polled: the commands poll while they wait (redrawing the screen 4 times a second so the
++    Terminal shows progress), and once networking is on an event-loop task polls every 50 ms.
++* Downloads are written through the FAT32 writer of 4.9.35 (`psre_copy_save_begin/write/end` in M076).
++
++## Tests
++
++* `tests/m077`: the driver against a model of the chip (RTL8168h and RTL8139C+): reset, MAC, PHY power-up via
++  OCP, ring set-up, 100 frames sent across three ring wraps (padding to 60 bytes), 200 received (CRC cut
++  off), a full receive ring, receive errors, link down, a chip that does not answer or never finishes its
++  reset.
++* `tests/m078`: the stack on a simulated network — a router with DHCP and DNS and a web server whose TCP
++  drops every 7th segment, reorders and duplicates segments; PSRE's own frames are lost too. DHCP with loss,
++  ping through the router, CNAME/NXDOMAIN/no-answer DNS, 300 KB and 100 KB downloads checked byte by byte,
++  chunked bodies with extensions and trailers, redirects, 404, HTTPS refusal, connection refused, a server
++  that never answers, a reset in the middle, an unknown gateway, DHCP renewal, ARP answers, resets for stray
++  segments. This test found two bugs that are fixed: an ARP request overwrote the packet waiting for it,
++  and chunk extensions were read as part of the chunk size.
++* QEMU (RTL8139, user network, local web and DNS servers): DHCP, ping, DNS with CNAME and NXDOMAIN, HTTP
++  pages, redirects, chunked bodies, a 3 MB download in the desktop Terminal saved onto a USB stick
++  (identical to the original, fsck.fat clean).
++
++**Not tested on real hardware yet.** The RTL8168 code follows Linux' r8169 driver, and the test model
++checks it against the RTL8168 register layout, but no real RTL8168 was available. If `net` shows the card
++but `net up` gets no address, the serial log (`[M077]` lines: chip version, link) shows how far it got.
++
++## Limits
++
++* No HTTPS (needs TLS), no IPv6, no IP fragments, no Wi-Fi, one card.
++* No proxy support; captive portals (hotel Wi-Fi style logins) cannot be passed.
++* While a command waits for the network, the keyboard is not read (commands give up after their timeout:
++  DHCP 15 s, ping 2 s per reply, DNS 8 s, connect 10 s, downloads 10 min).
+diff --git a/kernel/include/psre/m076/copy.h b/kernel/include/psre/m076/copy.h
+index 975475a..8b2957e 100644
+--- a/kernel/include/psre/m076/copy.h
++++ b/kernel/include/psre/m076/copy.h
+@@ -57,6 +57,12 @@ bool psre_copy_mkdir(const char *dir, const char *name, char created[128]);
+ /* Deletes files or folders (with everything in them) on the mounted USB FAT32 drive. */
+ bool psre_copy_delete(const char *const *paths, uint32_t count, uint32_t *deleted);
+ 
++/* Saving one new file onto the open USB stick (FAT32) piece by piece, e.g. a download (M078). The name
++   gets " (2)" if it exists. end(true) keeps it, end(false) removes what was written. */
++bool psre_copy_save_begin(const char *path, char saved_as[PSRE_COPY_PATH_MAX]);
++bool psre_copy_save_write(const void *data, uint32_t length);
++bool psre_copy_save_end(bool keep);
++
+ bool psre_copy_step(uint32_t budget_ticks);
+ bool psre_copy_busy(void);
+ void psre_copy_cancel(void);
+diff --git a/kernel/include/psre/m077/nic.h b/kernel/include/psre/m077/nic.h
+new file mode 100644
+index 0000000..3cadc46
+--- /dev/null
++++ b/kernel/include/psre/m077/nic.h
+@@ -0,0 +1,54 @@
++#ifndef PSRE_M077_NIC_H
++#define PSRE_M077_NIC_H
++/*
++ * M077 - wired network card driver: Realtek RTL8111/8168 (PCI 10EC:8168, also 8161 and 8169), the
++ * Gigabit chip on most PC motherboards. The same code drives the RTL8139 in "C+" mode, which is what
++ * QEMU emulates (-device rtl8139), so the driver and the network stack (M078) can be tried in a VM.
++ *
++ * Polled, no interrupts: M078 calls psre_nic_receive() from its loop. One card at a time (the first found).
++ * Rings: 32 transmit and 64 receive descriptors with 2 KiB buffers below 4 GiB.
++ */
++#include <stdbool.h>
++#include <stdint.h>
++
++#define PSRE_NIC_MTU_FRAME 1514u /* largest Ethernet frame without the CRC */
++
++typedef enum {
++    PSRE_NIC_NONE = 0,
++    PSRE_NIC_RTL8168,  /* RTL8111/8168 family, 8169 */
++    PSRE_NIC_RTL8139CP /* RTL8139C+ (QEMU) */
++} psre_nic_kind_t;
++
++typedef struct {
++    bool present; /* a supported card was found on the PCI bus */
++    bool ready;   /* reset, rings set up, receiver and transmitter on */
++    bool link_up;
++    psre_nic_kind_t kind;
++    uint16_t vendor_id, device_id;
++    uint8_t bus, device, function;
++    uint32_t chip_xid; /* Realtek chip version (TxConfig bits), e.g. 0x541 = RTL8168h */
++    char chip[40];
++    uint8_t mac[6];
++    uint32_t speed_mbps;
++    bool full_duplex;
++    uint64_t tx_packets, rx_packets, tx_bytes, rx_bytes;
++    uint32_t tx_errors, rx_errors, tx_timeouts;
++    char message[96];
++} psre_nic_status_t;
++
++/* Register access, replaceable for host tests (a model of the chip). */
++typedef struct {
++    uint32_t (*read)(void *ctx, uint32_t offset, uint8_t width);
++    void (*write)(void *ctx, uint32_t offset, uint32_t value, uint8_t width);
++    void *ctx;
++} psre_nic_regs_t;
++
++bool psre_nic_initialize(void); /* finds the card on PCI and starts it */
++/* Starts a chip reached through regs (used by tests; the kernel calls it from psre_nic_initialize). */
++bool psre_nic_start(const psre_nic_regs_t *regs, psre_nic_kind_t kind, uint16_t device_id);
++bool psre_nic_send(const void *frame, uint32_t length);
++uint32_t psre_nic_receive(void *buffer, uint32_t capacity); /* frame length, 0 = nothing waiting */
++bool psre_nic_link_up(void);                                /* reads the PHY status now */
++const psre_nic_status_t *psre_nic_get_status(void);
++void psre_nic_report(void);
++#endif
+diff --git a/kernel/include/psre/m078/net.h b/kernel/include/psre/m078/net.h
+new file mode 100644
+index 0000000..0e5aaf2
+--- /dev/null
++++ b/kernel/include/psre/m078/net.h
+@@ -0,0 +1,86 @@
++#ifndef PSRE_M078_NET_H
++#define PSRE_M078_NET_H
++/*
++ * M078 - small IPv4 network stack for PSRE: Ethernet, ARP, IPv4, ICMP echo (ping), UDP, a DHCP client,
++ * a DNS resolver, TCP (client connections only) and HTTP/1.0 downloads.
++ *
++ * Polled and single-threaded like the rest of PSRE: psre_net_poll() takes frames from the network card
++ * (M077) and runs the timers; the blocking calls below (DHCP, ping, DNS, TCP, HTTP) poll while they wait
++ * and give up after a timeout. Nothing listens: PSRE answers ARP (needed to be reachable at all) and
++ * resets unknown TCP segments, but it runs no server and does not answer pings. Networking is off until
++ * "net up" (or the Network window) starts it.
++ *
++ * Not (yet) supported: HTTPS/TLS, IPv6, IP fragments, Wi-Fi.
++ */
++#include <stdbool.h>
++#include <stdint.h>
++
++/* the card the stack talks to (M077 in the kernel, a model in tests) */
++typedef struct {
++    bool (*send)(const void *frame, uint32_t length);
++    uint32_t (*receive)(void *buffer, uint32_t capacity);
++    bool (*link_up)(void);
++    uint8_t mac[6];
++} psre_net_if_t;
++
++typedef struct {
++    bool attached;   /* a network card is there */
++    bool up;         /* "net up" was given */
++    bool configured; /* has an IP address */
++    bool dhcp;       /* the address came from DHCP */
++    uint8_t mac[6];
++    uint32_t ip, mask, gateway, dns[2], dhcp_server; /* host byte order: 0x0A000002 = 10.0.0.2 */
++    uint32_t lease_seconds;
++    uint64_t lease_start_ticks;
++    uint64_t rx_frames, tx_frames, rx_bytes, tx_bytes;
++    uint32_t rx_dropped, arp_replies_sent, dhcp_renewals, tcp_resets_sent;
++    char message[128];
++} psre_net_status_t;
++
++/* HTTP download result */
++typedef struct {
++    int status;        /* 200, 404, ...; 0 if no answer */
++    uint64_t length;   /* Content-Length, or 0 if not given */
++    uint64_t received; /* body bytes */
++    uint32_t redirects;
++    char content_type[64];
++    char final_url[256];
++    char error[128];
++} psre_http_result_t;
++
++/* body data as it arrives; return false to stop */
++typedef bool (*psre_http_sink_t)(void *ctx, const uint8_t *data, uint32_t length);
++
++void psre_net_attach(const psre_net_if_t *nif);
++void psre_net_set_wait_hook(void (*hook)(void)); /* called while waiting (kernel: hlt + redraw) */
++bool psre_net_up(void);                          /* starts the stack (does not configure) */
++void psre_net_down(void);
++void psre_net_poll(void);
++void psre_net_sleep(uint32_t ticks); /* waits, keeping the stack polled */
++const psre_net_status_t *psre_net_get_status(void);
++
++bool psre_net_dhcp(uint32_t timeout_ticks);
++void psre_net_set_static(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns);
++
++bool psre_net_ping(uint32_t ip, uint16_t sequence, uint32_t timeout_ticks, uint32_t *rtt_ticks, uint8_t *ttl);
++bool psre_net_resolve(const char *name, uint32_t *ip, uint32_t timeout_ticks);
++
++/* TCP (client). Handles are small integers; at most PSRE_TCP_MAX connections at a time. */
++#define PSRE_TCP_MAX 2
++int psre_tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ticks);
++bool psre_tcp_send(int handle, const void *data, uint32_t length, uint32_t timeout_ticks);
++/* >0 bytes read, 0 = the other side closed (all data read), -1 = error/reset, -2 = timeout */
++int32_t psre_tcp_recv(int handle, void *buffer, uint32_t capacity, uint32_t timeout_ticks);
++void psre_tcp_close(int handle);
++const char *psre_tcp_error(int handle);
++
++bool psre_http_get(const char *url, psre_http_sink_t sink, void *ctx, uint32_t timeout_ticks,
++                   psre_http_result_t *result);
++
++/* helpers */
++bool psre_net_parse_ip(const char *text, uint32_t *ip);
++void psre_net_format_ip(uint32_t ip, char out[16]);
++
++/* terminal: net, ping, nslookup, http, wget */
++bool psre_net_command(const char *cmd, const char *args);
++#endif
+diff --git a/kernel/include/psre/version.h b/kernel/include/psre/version.h
+index 585d0ac..16d2b01 100644
+--- a/kernel/include/psre/version.h
++++ b/kernel/include/psre/version.h
+@@ -4,8 +4,8 @@
+    matching CHANGELOG_<version>.md. */
+ #define PSRE_VERSION_MAJOR  4
+ #define PSRE_VERSION_MINOR  9
+-#define PSRE_VERSION_PATCH  35
+-#define PSRE_VERSION_STRING "4.9.35"
+-#define PSRE_VERSION_TAG    "Copy and paste to USB sticks"
++#define PSRE_VERSION_PATCH  36
++#define PSRE_VERSION_STRING "4.9.36"
++#define PSRE_VERSION_TAG    "Wired network (Realtek RTL8168)"
+ #define PSRE_BUILD_RANGE    "M001-M058"
+ #endif
+diff --git a/kernel/src/m006/cli.c b/kernel/src/m006/cli.c
+index 4e77379..bc3b7fe 100644
+--- a/kernel/src/m006/cli.c
++++ b/kernel/src/m006/cli.c
+@@ -2,6 +2,7 @@
+ #include <psre/m072/clock.h>
+ #include <psre/m073/scan.h>
+ #include <psre/m076/copy.h>
++#include <psre/m078/net.h>
+ #include <psre/m006/fs.h>
+ #include <psre/m043/process.h>
+ #include <psre/m044/msc.h>
+@@ -146,6 +147,10 @@ static void help(void) {
+         "  mkdir PATH    new folder on the open USB stick (FAT32)\n"
+         "  del P [P..]   delete files/folders on the open USB stick (FAT32)\n"
+         "  clip [clear]  show (or clear) the clipboard\n"
++        "  net [up|down|static ...]  network card and address (up = DHCP)\n"
++        "  ping HOST [N] / nslookup NAME   test the network\n"
++        "  http URL      show a web page (http:// only)\n"
++        "  wget URL [PATH]  download onto the USB stick (FAT32)\n"
+         "  date          show the date, time and time zone (also: time)\n"
+         "  timezone [Z]  show or set the time zone, e.g. timezone +07:00 (UTC, -05:00, +0530)\n"
+         "  rtc-sync      read the CMOS real-time clock again\n"
+@@ -388,6 +393,8 @@ void psre_m006_execute(const char *input) {
+         } else {
+             serial_write("[M053] Port scan incomplete or Hub not probed.\n");
+         }
++    } else if (psre_net_command(cmd, arg)) {
++        /* net / ping / nslookup / http / wget (M078) */
+     } else if (psre_copy_command(cmd, arg)) {
+         /* copy / paste / mkdir / del / clip (M076) */
+     } else if (equal(cmd, "scan")) {
+diff --git a/kernel/src/m076/copy.c b/kernel/src/m076/copy.c
+index 675bfe6..738d20e 100644
+--- a/kernel/src/m076/copy.c
++++ b/kernel/src/m076/copy.c
+@@ -390,6 +390,91 @@ bool psre_copy_mkdir(const char *dir, const char *name, char created[128]) {
+     return ok;
+ }
+ 
++static psre_fatw_file_t save_file;
++static bool save_open;
++
++bool psre_copy_save_begin(const char *path, char saved_as[PSRE_COPY_PATH_MAX]) {
++    char reason[96];
++    st.message[0] = 0;
++    if (saved_as) {
++        saved_as[0] = 0;
++    }
++    if (save_open || !path || !path[0]) {
++        set_message(save_open ? "A file is already being saved" : "No file name", "");
++        return false;
++    }
++    if (psre_fs_claimed_by()) {
++        set_message("The drives are in use (malware scan or paste)", "");
++        return false;
++    }
++    if (!open_target(reason)) {
++        set_message(reason, "");
++        return false;
++    }
++    char dir[PSRE_COPY_PATH_MAX], name[PSRE_COPY_PATH_MAX], clean[PSRE_FATW_NAME_MAX],
++        unique[PSRE_FATW_NAME_MAX];
++    split(path, dir, name);
++    psre_fatw_clean_name(name, clean);
++    uint32_t parent;
++    if (!clean[0] || !psre_fatw_resolve_dir(dir, &parent) || !psre_fatw_unique_name(parent, clean, unique) ||
++        !psre_fatw_file_begin(&save_file, parent, unique)) {
++        set_message("Cannot save: ", psre_fatw_get_status()->error[0] ? psre_fatw_get_status()->error
++                                                                      : "the folder does not exist");
++        (void)psre_fatw_close();
++        refresh_target();
++        return false;
++    }
++    if (!psre_fs_claim("copy")) {
++        psre_fatw_file_abort(&save_file);
++        (void)psre_fatw_close();
++        set_message("The drives are in use", "");
++        return false;
++    }
++    save_open = true;
++    if (saved_as) {
++        scopy(saved_as, PSRE_COPY_PATH_MAX, dir);
++        if (slen(saved_as) > 1u) {
++            sappend(saved_as, PSRE_COPY_PATH_MAX, "/");
++        }
++        sappend(saved_as, PSRE_COPY_PATH_MAX, unique);
++    }
++    return true;
++}
++
++bool psre_copy_save_write(const void *data, uint32_t length) {
++    if (!save_open) {
++        return false;
++    }
++    if (!length) {
++        return true;
++    }
++    if (!psre_fatw_file_write(&save_file, data, length)) {
++        set_message("Write failed: ", psre_fatw_get_status()->error);
++        return false;
++    }
++    return true;
++}
++
++bool psre_copy_save_end(bool keep) {
++    if (!save_open) {
++        return false;
++    }
++    save_open = false;
++    bool ok = true;
++    if (keep) {
++        ok = psre_fatw_file_end(&save_file);
++        if (!ok) {
++            set_message("Saving failed: ", psre_fatw_get_status()->error);
++        }
++    } else {
++        psre_fatw_file_abort(&save_file);
++    }
++    ok = psre_fatw_close() && ok;
++    refresh_target();
++    psre_fs_release("copy");
++    return ok && keep;
++}
++
+ bool psre_copy_delete(const char *const *paths, uint32_t count, uint32_t *deleted) {
+     char reason[96];
+     if (deleted) {
+diff --git a/kernel/src/m077/rtl8168.c b/kernel/src/m077/rtl8168.c
+new file mode 100644
+index 0000000..21e4402
+--- /dev/null
++++ b/kernel/src/m077/rtl8168.c
+@@ -0,0 +1,590 @@
++/*
++ * M077 - Realtek RTL8111/8168 (and RTL8139C+) Ethernet driver, polled.
++ *
++ * Both chips use the same descriptor format: 16 bytes, opts1 (OWN, EOR, FS, LS, length), opts2, and a
++ * 64-bit buffer address. The driver owns two rings in one DMA block below 4 GiB:
++ *   transmit: 32 descriptors, each with its own 2 KiB buffer (the frame is copied in)
++ *   receive : 64 descriptors with 2 KiB buffers, given to the chip (OWN) and taken back when filled
++ * The chip is started the way Linux' r8169 does it, kept to what a basic link needs: power state D0,
++ * software reset, MAC address from IDR0-5, rings, receiver/transmitter on, accept own MAC + broadcast,
++ * all interrupts masked. If the PHY was powered down (Windows does this at shutdown when Wake-on-LAN is
++ * off) it is powered up and auto-negotiation restarted.
++ */
++#include <psre/m077/nic.h>
++#include <psre/m003/pit.h>
++#include <psre/m004/pci.h>
++#include <psre/memory_map.h>
++#include <psre/pmm.h>
++#include <psre/serial.h>
++#include <psre/vmm.h>
++
++/* registers (offsets in the MMIO window) */
++#define R_IDR0        0x00u /* MAC address, 6 bytes */
++#define R_MAR0        0x08u /* multicast filter, 8 bytes */
++#define R_TX_DESC_LO  0x20u /* normal-priority transmit ring */
++#define R_TX_DESC_HI  0x24u
++#define R_CHIP_CMD    0x37u
++#define R_TX_POLL     0x38u /* 8168: write 0x40 = look at the transmit ring */
++#define R_INTR_MASK   0x3Cu
++#define R_INTR_STATUS 0x3Eu
++#define R_TX_CONFIG   0x40u
++#define R_RX_CONFIG   0x44u
++#define R_CFG9346     0x50u
++#define R_PHYAR       0x60u /* 8168 (older): PHY register access */
++#define R_8139_BMCR   0x62u
++#define R_8139_BMSR   0x64u
++#define R_PHY_STATUS  0x6Cu
++#define R_GPHY_OCP    0xB8u /* 8168g and later: PHY access through OCP */
++#define R_8139_TPOLL  0xD9u /* 8139C+: transmit poll */
++#define R_RX_MAX_SIZE 0xDAu
++#define R_CPLUS_CMD   0xE0u
++#define R_RX_DESC_LO  0xE4u
++#define R_RX_DESC_HI  0xE8u
++#define R_EARLY_TX    0xECu
++
++#define CMD_RESET 0x10u
++#define CMD_RX_EN 0x08u
++#define CMD_TX_EN 0x04u
++
++#define DESC_OWN (1u << 31)
++#define DESC_EOR (1u << 30)
++#define DESC_FS  (1u << 29)
++#define DESC_LS  (1u << 28)
++#define RX_RES   (1u << 21) /* receive error summary */
++
++#define ACCEPT_PHYS  0x02u /* frames to our MAC */
++#define ACCEPT_MULTI 0x04u
++#define ACCEPT_BCAST 0x08u
++
++#define TX_COUNT  32u
++#define RX_COUNT  64u
++#define BUF_SIZE  2048u
++#define DMA_PAGES ((TX_COUNT * 16u + RX_COUNT * 16u + (TX_COUNT + RX_COUNT) * BUF_SIZE + 4095u) / 4096u)
++
++typedef struct {
++    volatile uint32_t opts1, opts2, addr_lo, addr_hi;
++} desc_t;
++
++static psre_nic_status_t st;
++static psre_nic_regs_t regs;
++static desc_t *tx_ring, *rx_ring;
++static uint8_t *tx_buf, *rx_buf;
++static uint64_t tx_ring_phys, rx_ring_phys, tx_buf_phys, rx_buf_phys;
++static uint32_t tx_head, rx_tail;
++static bool modern_phy; /* 8168g and later: PHY through OCP */
++static volatile uint8_t *mmio;
++
++static void barrier(void) {
++    __asm__ volatile("mfence" ::: "memory");
++}
++
++static uint32_t rd(uint32_t off, uint8_t width) {
++    return regs.read(regs.ctx, off, width);
++}
++
++static void wr(uint32_t off, uint32_t value, uint8_t width) {
++    regs.write(regs.ctx, off, value, width);
++}
++
++static void scopy(char *d, uint32_t cap, const char *s) {
++    uint32_t i = 0;
++    while (s && s[i] && i + 1u < cap) {
++        d[i] = s[i];
++        ++i;
++    }
++    d[i] = 0;
++}
++
++static void zero(void *p, uint64_t n) {
++    uint8_t *b = (uint8_t *)p;
++    for (uint64_t i = 0; i < n; ++i) {
++        b[i] = 0;
++    }
++}
++
++/* Busy-waits ticks of the 100 Hz PIT (at least one full tick). */
++static void wait_ticks(uint32_t ticks) {
++    uint64_t start = psre_pit_ticks();
++    while (psre_pit_ticks() - start <= ticks) {
++        __asm__ volatile("pause");
++    }
++}
++
++/* ---- MMIO access ---------------------------------------------------------------------------------- */
++static uint32_t mmio_read(void *ctx, uint32_t off, uint8_t width) {
++    (void)ctx;
++    if (width == 1u) {
++        return *(volatile uint8_t *)(mmio + off);
++    }
++    if (width == 2u) {
++        return *(volatile uint16_t *)(mmio + off);
++    }
++    return *(volatile uint32_t *)(mmio + off);
++}
++
++static void mmio_write(void *ctx, uint32_t off, uint32_t value, uint8_t width) {
++    (void)ctx;
++    if (width == 1u) {
++        *(volatile uint8_t *)(mmio + off) = (uint8_t)value;
++    } else if (width == 2u) {
++        *(volatile uint16_t *)(mmio + off) = (uint16_t)value;
++    } else {
++        *(volatile uint32_t *)(mmio + off) = value;
++    }
++}
++
++/* ---- PHY -------------------------------------------------------------------------------------------- */
++static bool phy_read(uint32_t reg, uint16_t *value) {
++    if (modern_phy) { /* standard MII registers sit at OCP 0xA400 + 2*reg */
++        wr(R_GPHY_OCP, ((0xA400u + reg * 2u) >> 1) << 16, 4);
++        for (int i = 0; i < 2000; ++i) {
++            uint32_t v = rd(R_GPHY_OCP, 4);
++            if (v & (1u << 31)) {
++                *value = (uint16_t)v;
++                return true;
++            }
++        }
++        return false;
++    }
++    wr(R_PHYAR, (reg & 0x1Fu) << 16, 4);
++    for (int i = 0; i < 2000; ++i) {
++        uint32_t v = rd(R_PHYAR, 4);
++        if (v & (1u << 31)) {
++            *value = (uint16_t)v;
++            return true;
++        }
++    }
++    return false;
++}
++
++static bool phy_write(uint32_t reg, uint16_t value) {
++    if (modern_phy) {
++        wr(R_GPHY_OCP, (1u << 31) | (((0xA400u + reg * 2u) >> 1) << 16) | value, 4);
++    } else {
++        wr(R_PHYAR, (1u << 31) | ((reg & 0x1Fu) << 16) | value, 4);
++    }
++    for (int i = 0; i < 2000; ++i) {
++        uint32_t v = rd(modern_phy ? R_GPHY_OCP : R_PHYAR, 4);
++        if (!(v & (1u << 31))) {
++            return true;
++        }
++    }
++    return false;
++}
++
++/* A PHY left powered down (BMCR bit 11) or without auto-negotiation gets both switched back on. */
++static void phy_power_up(void) {
++    uint16_t bmcr = 0;
++    if (!phy_read(0, &bmcr)) {
++        return;
++    }
++    if ((bmcr & 0x0800u) || !(bmcr & 0x1000u)) {
++        (void)phy_write(0, 0x1200u); /* auto-negotiation on + restart, power down off */
++        serial_write("[M077] PHY was powered down; powered up, auto-negotiation restarted\n");
++    }
++}
++
++bool psre_nic_link_up(void) {
++    if (!st.ready) {
++        return false;
++    }
++    if (st.kind == PSRE_NIC_RTL8139CP) {
++        uint16_t bmsr = (uint16_t)rd(R_8139_BMSR, 2);
++        uint16_t bmcr = (uint16_t)rd(R_8139_BMCR, 2);
++        st.link_up = (bmsr & 0x0004u) != 0;
++        st.speed_mbps = st.link_up ? ((bmcr & 0x2000u) ? 100u : 10u) : 0u;
++        st.full_duplex = (bmcr & 0x0100u) != 0;
++        return st.link_up;
++    }
++    uint8_t phy = (uint8_t)rd(R_PHY_STATUS, 1);
++    st.link_up = (phy & 0x02u) != 0;
++    st.full_duplex = (phy & 0x01u) != 0;
++    st.speed_mbps = !st.link_up     ? 0u
++                    : (phy & 0x10u) ? 1000u
++                    : (phy & 0x08u) ? 100u
++                    : (phy & 0x04u) ? 10u
++                                    : 0u;
++    return st.link_up;
++}
++
++/* ---- chip names ----------------------------------------------------------------------------------- */
++static const char *chip_name(uint32_t xid) {
++    static const struct {
++        uint16_t xid;
++        const char *name;
++    } names[] = {
++        {0x380, "RTL8168b"},  {0x300, "RTL8168b"},    {0x3c0, "RTL8168c"},  {0x3c2, "RTL8168c"},
++        {0x3c4, "RTL8168c"},  {0x3c8, "RTL8168cp"},   {0x281, "RTL8168d"},  {0x283, "RTL8168dp"},
++        {0x2c1, "RTL8168e"},  {0x2c2, "RTL8168e-vl"}, {0x481, "RTL8168f"},  {0x480, "RTL8168f"},
++        {0x4c0, "RTL8168g"},  {0x4c1, "RTL8168g"},    {0x509, "RTL8168gu"}, {0x5c8, "RTL8411b"},
++        {0x501, "RTL8168ep"}, {0x502, "RTL8168ep"},   {0x541, "RTL8168h"},  {0x540, "RTL8168h"},
++        {0x54a, "RTL8168fp"}, {0x5c0, "RTL8168g"},
++    };
++
++    for (uint32_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
++        if (names[i].xid == xid) {
++            return names[i].name;
++        }
++    }
++    return "RTL8111/8168 (unknown version)";
++}
++
++/* ---- start -------------------------------------------------------------------------------------- */
++static bool alloc_dma(void) {
++    if (tx_ring) {
++        return true; /* restart: keep the block */
++    }
++    uint64_t phys = pmm_alloc_contiguous_pages(DMA_PAGES, 0xFFFFFFFFull);
++    if (!phys) {
++        return false;
++    }
++    uint8_t *virt = (uint8_t *)(uintptr_t)(memory_map_hhdm_offset() + phys);
++    zero(virt, DMA_PAGES * PSRE_PAGE_SIZE);
++    tx_ring = (desc_t *)virt; /* 256-byte aligned: start of a page */
++    tx_ring_phys = phys;
++    rx_ring = (desc_t *)(virt + TX_COUNT * 16u);
++    rx_ring_phys = phys + TX_COUNT * 16u;
++    uint32_t buf_off = (TX_COUNT + RX_COUNT) * 16u;
++    tx_buf = virt + buf_off;
++    tx_buf_phys = phys + buf_off;
++    rx_buf = tx_buf + TX_COUNT * BUF_SIZE;
++    rx_buf_phys = tx_buf_phys + TX_COUNT * BUF_SIZE;
++    return true;
++}
++
++static void setup_rings(void) {
++    for (uint32_t i = 0; i < TX_COUNT; ++i) {
++        uint64_t a = tx_buf_phys + (uint64_t)i * BUF_SIZE;
++        tx_ring[i].opts1 = (i == TX_COUNT - 1u) ? DESC_EOR : 0u;
++        tx_ring[i].opts2 = 0;
++        tx_ring[i].addr_lo = (uint32_t)a;
++        tx_ring[i].addr_hi = (uint32_t)(a >> 32);
++    }
++    for (uint32_t i = 0; i < RX_COUNT; ++i) {
++        uint64_t a = rx_buf_phys + (uint64_t)i * BUF_SIZE;
++        rx_ring[i].opts2 = 0;
++        rx_ring[i].addr_lo = (uint32_t)a;
++        rx_ring[i].addr_hi = (uint32_t)(a >> 32);
++        rx_ring[i].opts1 = DESC_OWN | ((i == RX_COUNT - 1u) ? DESC_EOR : 0u) | BUF_SIZE;
++    }
++    tx_head = rx_tail = 0;
++    barrier();
++}
++
++bool psre_nic_start(const psre_nic_regs_t *r, psre_nic_kind_t kind, uint16_t device_id) {
++    regs = *r;
++    st.tx_packets = st.rx_packets = st.tx_bytes = st.rx_bytes = 0;
++    st.tx_errors = st.rx_errors = st.tx_timeouts = 0;
++    st.link_up = false;
++    st.kind = kind;
++    st.device_id = device_id;
++    st.ready = false;
++    uint32_t txcfg = rd(R_TX_CONFIG, 4);
++    if (txcfg == 0xFFFFFFFFu) {
++        scopy(st.message, sizeof st.message, "the network card does not answer");
++        return false;
++    }
++    if (kind == PSRE_NIC_RTL8168) {
++        st.chip_xid = (txcfg >> 20) & 0xFCFu;
++        modern_phy = ((st.chip_xid >> 6) & 0x1Fu) >= 0x13u; /* 8168g (0x4c0) and later */
++        scopy(st.chip, sizeof st.chip, chip_name(st.chip_xid));
++    } else {
++        st.chip_xid = 0;
++        modern_phy = false;
++        scopy(st.chip, sizeof st.chip, "RTL8139C+");
++    }
++    /* software reset */
++    wr(R_CHIP_CMD, CMD_RESET, 1);
++    bool reset_done = false;
++    for (int i = 0; i < 100; ++i) {
++        if (!(rd(R_CHIP_CMD, 1) & CMD_RESET)) {
++            reset_done = true;
++            break;
++        }
++        wait_ticks(0);
++    }
++    if (!reset_done) {
++        scopy(st.message, sizeof st.message, "the network card did not finish its reset");
++        return false;
++    }
++    bool mac_ok = false;
++    for (uint32_t i = 0; i < 6u; ++i) {
++        st.mac[i] = (uint8_t)rd(R_IDR0 + i, 1);
++        mac_ok = mac_ok || (st.mac[i] != 0 && st.mac[i] != 0xFFu);
++    }
++    if (!mac_ok) {
++        scopy(st.message, sizeof st.message, "the network card has no MAC address");
++        return false;
++    }
++    if (!alloc_dma()) {
++        scopy(st.message, sizeof st.message, "no memory for the network rings");
++        return false;
++    }
++    setup_rings();
++
++    wr(R_CFG9346, 0xC0u, 1); /* unlock the configuration registers */
++    if (kind == PSRE_NIC_RTL8139CP) {
++        wr(R_CPLUS_CMD, 0x0003u, 2); /* C+ mode: descriptor-based transmit and receive */
++    } else {
++        uint16_t cp = (uint16_t)rd(R_CPLUS_CMD, 2);
++        wr(R_CPLUS_CMD, cp & ~0x0060u, 2); /* no VLAN tag removal, no checksum offload */
++        wr(R_RX_MAX_SIZE, BUF_SIZE, 2);
++        wr(R_EARLY_TX, 0x3Fu, 1);
++    }
++    wr(R_TX_DESC_LO, (uint32_t)tx_ring_phys, 4);
++    wr(R_TX_DESC_HI, (uint32_t)(tx_ring_phys >> 32), 4);
++    wr(R_RX_DESC_LO, (uint32_t)rx_ring_phys, 4);
++    wr(R_RX_DESC_HI, (uint32_t)(rx_ring_phys >> 32), 4);
++    wr(R_CHIP_CMD, CMD_RX_EN | CMD_TX_EN, 1);
++    uint32_t accept = ACCEPT_PHYS | ACCEPT_BCAST | ACCEPT_MULTI;
++    if (kind == PSRE_NIC_RTL8139CP) {
++        wr(R_RX_CONFIG, (7u << 13) | (7u << 8) | accept, 4);
++        wr(R_TX_CONFIG, (3u << 24) | (7u << 8), 4);
++    } else if (modern_phy) {
++        wr(R_RX_CONFIG, (1u << 15) | (1u << 14) | (1u << 11) | (7u << 8) | accept, 4);
++        wr(R_TX_CONFIG, (3u << 24) | (7u << 8) | (1u << 7), 4);
++    } else {
++        wr(R_RX_CONFIG, (1u << 15) | (7u << 8) | accept, 4);
++        wr(R_TX_CONFIG, (3u << 24) | (7u << 8), 4);
++    }
++    wr(R_MAR0, 0xFFFFFFFFu, 4);
++    wr(R_MAR0 + 4u, 0xFFFFFFFFu, 4);
++    wr(R_INTR_MASK, 0, 2); /* polled */
++    wr(R_INTR_STATUS, 0xFFFFu, 2);
++    wr(R_CFG9346, 0x00u, 1);
++    st.ready = true;
++    if (kind == PSRE_NIC_RTL8168) {
++        phy_power_up();
++    }
++    (void)psre_nic_link_up();
++    scopy(st.message, sizeof st.message, st.link_up ? "ready, cable connected" : "ready, no cable / no link");
++    return true;
++}
++
++/* ---- transmit / receive ------------------------------------------------------------------------------- */
++bool psre_nic_send(const void *frame, uint32_t length) {
++    if (!st.ready || !frame || length < 14u || length > PSRE_NIC_MTU_FRAME) {
++        return false;
++    }
++    desc_t *d = &tx_ring[tx_head];
++    for (int i = 0; (d->opts1 & DESC_OWN) && i < 20; ++i) { /* the chip still has this slot: 200 ms */
++        wait_ticks(0);
++    }
++    if (d->opts1 & DESC_OWN) {
++        ++st.tx_timeouts;
++        return false;
++    }
++    uint8_t *buf = tx_buf + (uint64_t)tx_head * BUF_SIZE;
++    const uint8_t *src = (const uint8_t *)frame;
++    for (uint32_t i = 0; i < length; ++i) {
++        buf[i] = src[i];
++    }
++    uint32_t len = length;
++    while (len < 60u) { /* the shortest Ethernet frame (the chip adds the CRC) */
++        buf[len++] = 0;
++    }
++    barrier();
++    d->opts2 = 0;
++    d->opts1 = DESC_OWN | DESC_FS | DESC_LS | ((tx_head == TX_COUNT - 1u) ? DESC_EOR : 0u) | len;
++    barrier();
++    if (st.kind == PSRE_NIC_RTL8139CP) {
++        wr(R_8139_TPOLL, 0x40u, 1);
++    } else {
++        wr(R_TX_POLL, 0x40u, 1);
++    }
++    tx_head = (tx_head + 1u) % TX_COUNT;
++    ++st.tx_packets;
++    st.tx_bytes += length;
++    return true;
++}
++
++uint32_t psre_nic_receive(void *buffer, uint32_t capacity) {
++    if (!st.ready) {
++        return 0;
++    }
++    for (uint32_t guard = 0; guard < RX_COUNT; ++guard) {
++        desc_t *d = &rx_ring[rx_tail];
++        uint32_t s = d->opts1;
++        if (s & DESC_OWN) {
++            return 0;
++        }
++        barrier();
++        uint32_t len = s & 0x3FFFu;
++        bool good = (s & DESC_FS) && (s & DESC_LS) && !(s & RX_RES) && len >= 18u && len <= BUF_SIZE;
++        uint32_t copied = 0;
++        if (good) {
++            len -= 4u; /* the CRC */
++            copied = len < capacity ? len : capacity;
++            const uint8_t *src = rx_buf + (uint64_t)rx_tail * BUF_SIZE;
++            uint8_t *dst = (uint8_t *)buffer;
++            for (uint32_t i = 0; i < copied; ++i) {
++                dst[i] = src[i];
++            }
++            ++st.rx_packets;
++            st.rx_bytes += len;
++        } else {
++            ++st.rx_errors;
++        }
++        d->opts2 = 0;
++        barrier();
++        d->opts1 = DESC_OWN | ((rx_tail == RX_COUNT - 1u) ? DESC_EOR : 0u) | BUF_SIZE; /* back to the chip */
++        rx_tail = (rx_tail + 1u) % RX_COUNT;
++        if (good) {
++            uint16_t is = (uint16_t)rd(R_INTR_STATUS, 2);
++            if (is) {
++                wr(R_INTR_STATUS, is, 2); /* acknowledge (e.g. "receive descriptors ran out") */
++            }
++            return copied;
++        }
++    }
++    return 0;
++}
++
++const psre_nic_status_t *psre_nic_get_status(void) {
++    return &st;
++}
++
++/* ---- PCI discovery ---------------------------------------------------------------------------------- */
++/* Power state D0: a card that Windows put to sleep (D3) does not answer until woken. */
++static void pci_wake(const psre_pci_device_t *d) {
++    uint16_t status = 0;
++    uint8_t ptr = 0;
++    if (!psre_pci_config_read16(d->bus, d->device, d->function, 0x06, &status) || !(status & 0x10u) ||
++        !psre_pci_config_read8(d->bus, d->device, d->function, 0x34, &ptr)) {
++        return;
++    }
++    for (int guard = 0; ptr >= 0x40u && guard < 48; ++guard) {
++        uint8_t id = 0, next = 0;
++        (void)psre_pci_config_read8(d->bus, d->device, d->function, ptr, &id);
++        (void)psre_pci_config_read8(d->bus, d->device, d->function, (uint8_t)(ptr + 1u), &next);
++        if (id == 0x01u) { /* power management */
++            uint16_t pmcsr = 0;
++            (void)psre_pci_config_read16(d->bus, d->device, d->function, (uint8_t)(ptr + 4u), &pmcsr);
++            if (pmcsr & 3u) {
++                (void)psre_pci_config_write16(d->bus, d->device, d->function, (uint8_t)(ptr + 4u),
++                                              (uint16_t)(pmcsr & ~3u));
++                wait_ticks(2); /* 10 ms after D3 -> D0 */
++                serial_write("[M077] network card woken from a power-saving state\n");
++            }
++            return;
++        }
++        ptr = (uint8_t)(next & 0xFCu);
++    }
++}
++
++bool psre_nic_initialize(void) {
++    const psre_pci_device_t *devs = psre_pci_get_devices();
++    const psre_pci_stats_t *ps = psre_pci_get_stats();
++    for (uint32_t i = 0; devs && ps && i < ps->stored; ++i) {
++        const psre_pci_device_t *d = &devs[i];
++        if (d->vendor_id != 0x10ECu) {
++            continue;
++        }
++        psre_nic_kind_t kind = PSRE_NIC_NONE;
++        if (d->device_id == 0x8168u || d->device_id == 0x8161u || d->device_id == 0x8169u) {
++            kind = PSRE_NIC_RTL8168;
++        } else if (d->device_id == 0x8139u) {
++            kind = PSRE_NIC_RTL8139CP;
++        }
++        if (kind == PSRE_NIC_NONE) {
++            continue;
++        }
++        st.present = true;
++        st.vendor_id = d->vendor_id;
++        st.device_id = d->device_id;
++        st.bus = d->bus;
++        st.device = d->device;
++        st.function = d->function;
++        uint64_t bar = 0;
++        for (uint8_t b = 0; b < d->bar_count && !bar; ++b) {
++            if (d->bars[b].kind == 2 && d->bars[b].address) { /* the first memory BAR: registers */
++                bar = d->bars[b].address;
++            }
++        }
++        if (!bar) {
++            scopy(st.message, sizeof st.message, "the network card has no memory-mapped registers");
++            serial_write("[M077] Realtek card without an MMIO BAR; skipped\n");
++            return false;
++        }
++        pci_wake(d);
++        if (!psre_pci_enable_mmio_busmaster(d->bus, d->device, d->function)) {
++            scopy(st.message, sizeof st.message, "could not enable the network card on the PCI bus");
++            return false;
++        }
++        mmio = (volatile uint8_t *)vmm_map_mmio(bar, 0x1000u);
++        if (!mmio) {
++            scopy(st.message, sizeof st.message, "could not map the network card's registers");
++            return false;
++        }
++        psre_nic_regs_t r = {mmio_read, mmio_write, 0};
++        bool ok = psre_nic_start(&r, kind, d->device_id);
++        psre_nic_report();
++        return ok;
++    }
++    scopy(st.message, sizeof st.message, "no supported network card (Realtek RTL8111/8168) found");
++    return false;
++}
++
++/* ---- report ---------------------------------------------------------------------------------------------
++ */
++static void put_hex(uint32_t v, int digits) {
++    static const char hex[] = "0123456789ABCDEF";
++    char b[9];
++    for (int i = 0; i < digits; ++i) {
++        b[i] = hex[(v >> (4 * (digits - 1 - i))) & 15u];
++    }
++    b[digits] = 0;
++    serial_write(b);
++}
++
++static void put_u64(uint64_t v) {
++    char b[24];
++    int n = 0;
++    do {
++        b[n++] = (char)('0' + v % 10u);
++        v /= 10u;
++    } while (v);
++    while (n) {
++        serial_write_char(b[--n]);
++    }
++}
++
++void psre_nic_report(void) {
++    if (!st.present) {
++        serial_write("[M077] Network card: ");
++        serial_write(st.message[0] ? st.message : "none found");
++        serial_write("\n");
++        return;
++    }
++    serial_write("[M077] Network card: Realtek ");
++    serial_write(st.chip);
++    serial_write(" (PCI 10EC:");
++    put_hex(st.device_id, 4);
++    if (st.chip_xid) {
++        serial_write(", version 0x");
++        put_hex(st.chip_xid, 3);
++    }
++    serial_write(")\n[M077] MAC ");
++    for (int i = 0; i < 6; ++i) {
++        put_hex(st.mac[i], 2);
++        if (i < 5) {
++            serial_write_char(':');
++        }
++    }
++    serial_write("  ");
++    serial_write(st.message);
++    if (st.link_up) {
++        serial_write(", ");
++        put_u64(st.speed_mbps);
++        serial_write(st.full_duplex ? " Mbit/s full duplex" : " Mbit/s half duplex");
++    }
++    serial_write("\n[M077] sent ");
++    put_u64(st.tx_packets);
++    serial_write(" frames, received ");
++    put_u64(st.rx_packets);
++    serial_write(", errors ");
++    put_u64(st.rx_errors + st.tx_errors);
++    serial_write(", transmit timeouts ");
++    put_u64(st.tx_timeouts);
++    serial_write("\n");
++}
+diff --git a/kernel/src/m078/http.c b/kernel/src/m078/http.c
+new file mode 100644
+index 0000000..b1fb448
+--- /dev/null
++++ b/kernel/src/m078/http.c
+@@ -0,0 +1,459 @@
++/*
++ * M078 - HTTP/1.0 client over the TCP client in net.c: GET, follows up to 5 redirects (http:// only),
++ * Content-Length or read-until-close bodies, and chunked bodies (some servers send them even to 1.0
++ * clients). https:// is refused with a clear message: TLS is not implemented.
++ */
++#include <psre/m078/net.h>
++#include <psre/m003/pit.h>
++#include <psre/version.h>
++
++#define TICKS_PER_SECOND 100u
++#define HEADER_MAX       8192u
++
++static void scopy(char *d, uint32_t cap, const char *s) {
++    uint32_t i = 0;
++    while (s && s[i] && i + 1u < cap) {
++        d[i] = s[i];
++        ++i;
++    }
++    d[i] = 0;
++}
++
++static void sappend(char *d, uint32_t cap, const char *s) {
++    uint32_t n = 0;
++    while (d[n]) {
++        ++n;
++    }
++    scopy(d + n, cap > n ? cap - n : 0u, s);
++}
++
++static uint32_t slen(const char *s) {
++    uint32_t n = 0;
++    while (s[n]) {
++        ++n;
++    }
++    return n;
++}
++
++static char lower(char c) {
++    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
++}
++
++static bool prefix_ci(const char *s, const char *p) {
++    while (*p) {
++        if (lower(*s++) != lower(*p++)) {
++            return false;
++        }
++    }
++    return true;
++}
++
++typedef struct {
++    char host[128];
++    uint16_t port;
++    char path[256];
++} url_t;
++
++/* "http://host[:port][/path]" or "host/path" */
++static bool parse_url(const char *u, url_t *out, char *error, uint32_t cap) {
++    if (prefix_ci(u, "https://")) {
++        scopy(error, cap, "HTTPS is not supported yet (PSRE has no TLS); try the http:// address");
++        return false;
++    }
++    if (prefix_ci(u, "http://")) {
++        u += 7;
++    } else {
++        for (const char *p = u; *p && *p != '/'; ++p) {
++            if (p[0] == ':' && p[1] == '/' && p[2] == '/') {
++                scopy(error, cap, "only http:// addresses are supported");
++                return false;
++            }
++        }
++    }
++    uint32_t n = 0;
++    while (*u && *u != '/' && *u != ':' && *u != '?' && *u != '#') {
++        if (n + 1u >= sizeof out->host) {
++            scopy(error, cap, "host name too long");
++            return false;
++        }
++        out->host[n++] = *u++;
++    }
++    out->host[n] = 0;
++    if (!n) {
++        scopy(error, cap, "no host name in the address");
++        return false;
++    }
++    out->port = 80;
++    if (*u == ':') {
++        ++u;
++        uint32_t port = 0;
++        int digits = 0;
++        while (*u >= '0' && *u <= '9') {
++            port = port * 10u + (uint32_t)(*u++ - '0');
++            ++digits;
++        }
++        if (!digits || !port || port > 65535u) {
++            scopy(error, cap, "bad port number");
++            return false;
++        }
++        out->port = (uint16_t)port;
++    }
++    out->path[0] = '/';
++    out->path[1] = 0;
++    if (*u == '/' || *u == '?') {
++        uint32_t p = 0;
++        if (*u == '?') {
++            out->path[p++] = '/';
++        }
++        while (*u && *u != '#' && p + 1u < sizeof out->path) {
++            char c = *u++;
++            if (c == ' ') { /* a space in a typed address */
++                if (p + 3u >= sizeof out->path) {
++                    break;
++                }
++                out->path[p++] = '%';
++                out->path[p++] = '2';
++                c = '0';
++            }
++            out->path[p++] = c;
++        }
++        out->path[p] = 0;
++    }
++    return true;
++}
++
++typedef struct {
++    psre_http_sink_t sink;
++    void *ctx;
++    bool chunked;
++    int chunk_state; /* 0 size line, 1 data, 2 CRLF after data, 3 trailers/done */
++    uint64_t chunk_left;
++    bool chunk_ext; /* after the size: ";extension" up to the end of the line */
++    uint64_t received;
++    bool stopped;
++} body_t;
++
++static bool deliver(body_t *b, const uint8_t *d, uint32_t n) {
++    if (!n || b->stopped) {
++        return !b->stopped;
++    }
++    b->received += n;
++    if (b->sink && !b->sink(b->ctx, d, n)) {
++        b->stopped = true;
++        return false;
++    }
++    return true;
++}
++
++static int hex_value(char c) {
++    if (c >= '0' && c <= '9') {
++        return c - '0';
++    }
++    c = lower(c);
++    return (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
++}
++
++/* body bytes as they arrive; decodes chunked transfer coding */
++static bool body_bytes(body_t *b, const uint8_t *d, uint32_t n) {
++    if (!b->chunked) {
++        return deliver(b, d, n);
++    }
++    uint32_t i = 0;
++    while (i < n && b->chunk_state != 3) {
++        if (b->chunk_state == 0) { /* hex size, maybe ";ext", then CRLF */
++            char c = (char)d[i++];
++            int v = hex_value(c);
++            if (c == '\n') {
++                b->chunk_state = b->chunk_left ? 1 : 3;
++                b->chunk_ext = false;
++            } else if (v >= 0 && !b->chunk_ext && b->chunk_left < (1ull << 56)) {
++                b->chunk_left = b->chunk_left * 16u + (uint64_t)v;
++            } else if (c != '\r') {
++                b->chunk_ext = true;
++            }
++        } else if (b->chunk_state == 1) {
++            uint32_t take = n - i;
++            if (take > b->chunk_left) {
++                take = (uint32_t)b->chunk_left;
++            }
++            if (!deliver(b, d + i, take)) {
++                return false;
++            }
++            i += take;
++            b->chunk_left -= take;
++            if (!b->chunk_left) {
++                b->chunk_state = 2;
++            }
++        } else { /* CRLF after the data */
++            if (d[i++] == '\n') {
++                b->chunk_state = 0;
++                b->chunk_left = 0;
++            }
++        }
++    }
++    return true;
++}
++
++static uint8_t header[HEADER_MAX];
++static uint8_t buf[4096];
++
++/* one request; *location gets a redirect target */
++static bool get_once(const url_t *u, body_t *body, uint32_t timeout, psre_http_result_t *r, char *location,
++                     uint32_t location_cap) {
++    location[0] = 0;
++    uint32_t ip;
++    if (!psre_net_resolve(u->host, &ip, 8u * TICKS_PER_SECOND)) {
++        scopy(r->error, sizeof r->error, "cannot find ");
++        sappend(r->error, sizeof r->error, u->host);
++        sappend(r->error, sizeof r->error, ": ");
++        sappend(r->error, sizeof r->error, psre_net_get_status()->message);
++        return false;
++    }
++    int h = psre_tcp_connect(ip, u->port, 10u * TICKS_PER_SECOND);
++    if (h < 0) {
++        scopy(r->error, sizeof r->error, "cannot connect: ");
++        sappend(r->error, sizeof r->error, psre_net_get_status()->message);
++        return false;
++    }
++    char req[640];
++    scopy(req, sizeof req, "GET ");
++    sappend(req, sizeof req, u->path);
++    sappend(req, sizeof req, " HTTP/1.0\r\nHost: ");
++    sappend(req, sizeof req, u->host);
++    if (u->port != 80u) {
++        char p[8];
++        uint32_t v = u->port, n = 0;
++        char t[6];
++        do {
++            t[n++] = (char)('0' + v % 10u);
++            v /= 10u;
++        } while (v);
++        p[0] = ':';
++        for (uint32_t i = 0; i < n; ++i) {
++            p[1 + i] = t[n - 1u - i];
++        }
++        p[1 + n] = 0;
++        sappend(req, sizeof req, p);
++    }
++    sappend(req, sizeof req,
++            "\r\nUser-Agent: PSRE/" PSRE_VERSION_STRING "\r\nAccept: */*\r\nConnection: close\r\n\r\n");
++    if (!psre_tcp_send(h, req, slen(req), 10u * TICKS_PER_SECOND)) {
++        scopy(r->error, sizeof r->error, "sending the request failed");
++        psre_tcp_close(h);
++        return false;
++    }
++    /* headers */
++    uint32_t hl = 0;
++    uint32_t body_start = 0;
++    uint64_t t0 = psre_pit_ticks();
++    while (!body_start) {
++        int32_t n = psre_tcp_recv(h, buf, sizeof buf, 10u * TICKS_PER_SECOND);
++        if (n <= 0) {
++            scopy(r->error, sizeof r->error,
++                  n == -2  ? "the server did not answer in time"
++                  : n == 0 ? "the server closed the connection without an answer"
++                           : psre_tcp_error(h));
++            psre_tcp_close(h);
++            return false;
++        }
++        for (int32_t i = 0; i < n; ++i) {
++            if (hl >= HEADER_MAX) {
++                scopy(r->error, sizeof r->error, "the answer's headers are too long");
++                psre_tcp_close(h);
++                return false;
++            }
++            header[hl++] = buf[i];
++            if (hl >= 4u && header[hl - 4] == '\r' && header[hl - 3] == '\n' && header[hl - 2] == '\r' &&
++                header[hl - 1] == '\n') {
++                body_start = hl;
++                /* the rest of this read is body */
++                header[hl - 2] = 0;
++                uint32_t rest = (uint32_t)(n - i - 1);
++                if (rest) {
++                    for (uint32_t k = 0; k < rest; ++k) {
++                        buf[k] = buf[i + 1 + k];
++                    }
++                }
++                n = (int32_t)rest;
++                break;
++            }
++        }
++        if (body_start) {
++            /* parse status and headers */
++            const char *hp = (const char *)header;
++            if (!prefix_ci(hp, "HTTP/")) {
++                scopy(r->error, sizeof r->error, "the answer is not HTTP");
++                psre_tcp_close(h);
++                return false;
++            }
++            while (*hp && *hp != ' ') {
++                ++hp;
++            }
++            r->status = 0;
++            while (*hp == ' ') {
++                ++hp;
++            }
++            while (*hp >= '0' && *hp <= '9') {
++                r->status = r->status * 10 + (*hp++ - '0');
++            }
++            r->length = 0;
++            r->content_type[0] = 0;
++            body->chunked = false;
++            for (const char *line = (const char *)header; *line;) {
++                const char *end = line;
++                while (*end && *end != '\r') {
++                    ++end;
++                }
++                if (prefix_ci(line, "Content-Length:")) {
++                    const char *v = line + 15;
++                    while (*v == ' ') {
++                        ++v;
++                    }
++                    while (*v >= '0' && *v <= '9') {
++                        r->length = r->length * 10u + (uint64_t)(*v++ - '0');
++                    }
++                } else if (prefix_ci(line, "Content-Type:")) {
++                    const char *v = line + 13;
++                    while (*v == ' ') {
++                        ++v;
++                    }
++                    uint32_t k = 0;
++                    while (v < end && k + 1u < sizeof r->content_type) {
++                        r->content_type[k++] = *v++;
++                    }
++                    r->content_type[k] = 0;
++                } else if (prefix_ci(line, "Transfer-Encoding:")) {
++                    for (const char *v = line; v < end; ++v) {
++                        if (prefix_ci(v, "chunked")) {
++                            body->chunked = true;
++                        }
++                    }
++                } else if (prefix_ci(line, "Location:")) {
++                    const char *v = line + 9;
++                    while (*v == ' ') {
++                        ++v;
++                    }
++                    uint32_t k = 0;
++                    while (v < end && k + 1u < location_cap) {
++                        location[k++] = *v++;
++                    }
++                    location[k] = 0;
++                }
++                line = *end ? end + 2 : end;
++            }
++            if (r->status >= 300 && r->status < 400 && location[0]) {
++                psre_tcp_close(h);
++                return true; /* the caller follows it */
++            }
++            location[0] = 0;
++            if (n > 0 && !body_bytes(body, buf, (uint32_t)n)) {
++                psre_tcp_close(h);
++                return true;
++            }
++        }
++        if (psre_pit_ticks() - t0 > timeout) {
++            scopy(r->error, sizeof r->error, "timed out");
++            psre_tcp_close(h);
++            return false;
++        }
++    }
++    /* body */
++    bool ok = true;
++    while (!body->stopped) {
++        if (!body->chunked && r->length && body->received >= r->length) {
++            break;
++        }
++        if (body->chunked && body->chunk_state == 3) {
++            break;
++        }
++        if (psre_pit_ticks() - t0 > timeout) {
++            scopy(r->error, sizeof r->error, "the download took too long and was stopped");
++            ok = false;
++            break;
++        }
++        int32_t n = psre_tcp_recv(h, buf, sizeof buf, 15u * TICKS_PER_SECOND);
++        if (n == 0) {
++            if (r->length && body->received < r->length) {
++                scopy(r->error, sizeof r->error, "the connection closed before the whole file arrived");
++                ok = false;
++            }
++            break;
++        }
++        if (n < 0) {
++            scopy(r->error, sizeof r->error, n == -2 ? "the server stopped sending" : psre_tcp_error(h));
++            ok = false;
++            break;
++        }
++        uint32_t take = (uint32_t)n;
++        if (!body->chunked && r->length && body->received + take > r->length) {
++            take = (uint32_t)(r->length - body->received);
++        }
++        (void)body_bytes(body, buf, take);
++    }
++    psre_tcp_close(h);
++    r->received = body->received;
++    if (body->stopped && !r->error[0]) {
++        scopy(r->error, sizeof r->error, "stopped (saving failed)");
++        ok = false;
++    }
++    return ok;
++}
++
++bool psre_http_get(const char *url, psre_http_sink_t sink, void *ctx, uint32_t timeout,
++                   psre_http_result_t *r) {
++    for (uint32_t i = 0; i < sizeof *r; ++i) {
++        ((uint8_t *)r)[i] = 0;
++    }
++    char current[256];
++    scopy(current, sizeof current, url);
++    for (uint32_t hop = 0; hop <= 5u; ++hop) {
++        url_t u;
++        if (!parse_url(current, &u, r->error, sizeof r->error)) {
++            if (hop) {
++                char e[128];
++                scopy(e, sizeof e, r->error);
++                scopy(r->error, sizeof r->error, "redirected to ");
++                sappend(r->error, sizeof r->error, current);
++                sappend(r->error, sizeof r->error, " - ");
++                sappend(r->error, sizeof r->error, e);
++            }
++            return false;
++        }
++        scopy(r->final_url, sizeof r->final_url, current);
++        body_t body = {sink, ctx, false, 0, 0, false, 0, false};
++        char location[256];
++        if (!get_once(&u, &body, timeout, r, location, sizeof location)) {
++            r->received = body.received;
++            return false;
++        }
++        if (!location[0]) {
++            r->received = body.received;
++            return r->status >= 200 && r->status < 300;
++        }
++        ++r->redirects;
++        if (location[0] == '/') { /* same server */
++            char next[256] = "http://";
++            sappend(next, sizeof next, u.host);
++            if (u.port != 80u) {
++                char p[8] = ":";
++                uint32_t v = u.port, n = 0;
++                char t[6];
++                do {
++                    t[n++] = (char)('0' + v % 10u);
++                    v /= 10u;
++                } while (v);
++                for (uint32_t i = 0; i < n; ++i) {
++                    p[1 + i] = t[n - 1u - i];
++                }
++                p[1 + n] = 0;
++                sappend(next, sizeof next, p);
++            }
++            sappend(next, sizeof next, location);
++            scopy(current, sizeof current, next);
++        } else {
++            scopy(current, sizeof current, location);
++        }
++    }
++    scopy(r->error, sizeof r->error, "too many redirects");
++    return false;
++}
+diff --git a/kernel/src/m078/net.c b/kernel/src/m078/net.c
+new file mode 100644
+index 0000000..70ab48b
+--- /dev/null
++++ b/kernel/src/m078/net.c
+@@ -0,0 +1,1431 @@
++/*
++ * M078 - IPv4 network stack: Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP client, DNS resolver, TCP client.
++ * HTTP is in http.c, the terminal commands in net_cmd.c. See include/psre/m078/net.h.
++ *
++ * Addresses are kept in host byte order (0x0A000202 = 10.0.2.2) and converted when packets are built.
++ * One transmit frame buffer and one receive frame buffer; frames are handled as they arrive.
++ */
++#include <psre/m078/net.h>
++#include <psre/m003/pit.h>
++#include <psre/serial.h>
++
++#define TICKS_PER_SECOND 100u
++
++#define ETH_ARP    0x0806u
++#define ETH_IPV4   0x0800u
++#define PROTO_ICMP 1u
++#define PROTO_TCP  6u
++#define PROTO_UDP  17u
++
++#define ARP_ENTRIES 16u
++#define UDP_PORTS   4u
++
++/* TCP */
++#define TCP_RX_BUF      (64u * 1024u)
++#define TCP_TX_BUF      (8u * 1024u)
++#define TCP_MSS         1460u
++#define TCP_MAX_RETRIES 7u
++
++enum {
++    TCP_CLOSED = 0,
++    TCP_SYN_SENT,
++    TCP_ESTABLISHED,
++    TCP_FIN_WAIT_1,
++    TCP_FIN_WAIT_2,
++    TCP_CLOSE_WAIT,
++    TCP_LAST_ACK,
++    TCP_CLOSING,
++    TCP_DONE
++};
++
++#define F_FIN 0x01u
++#define F_SYN 0x02u
++#define F_RST 0x04u
++#define F_PSH 0x08u
++#define F_ACK 0x10u
++
++typedef struct {
++    uint32_t ip;
++    uint8_t mac[6];
++    uint64_t ticks;
++    bool used;
++} arp_entry_t;
++
++typedef void (*udp_handler_t)(uint32_t src_ip, uint16_t src_port, const uint8_t *data, uint32_t length);
++
++typedef struct {
++    uint16_t port;
++    udp_handler_t handler;
++} udp_port_t;
++
++typedef struct {
++    int state;
++    uint32_t remote_ip;
++    uint16_t local_port, remote_port;
++    uint32_t iss, snd_una, snd_nxt, rcv_nxt;
++    uint32_t snd_wnd, peer_mss;
++    uint8_t rx[TCP_RX_BUF];
++    uint32_t rx_head, rx_len; /* ring of received, not yet read bytes */
++    uint8_t tx[TCP_TX_BUF];
++    uint32_t tx_len; /* bytes from snd_una on: sent but not acknowledged, then not yet sent */
++    bool fin_wanted, fin_sent, fin_received, reset, timed_out;
++    uint64_t rto_at;
++    uint32_t rto, retries;
++    uint32_t advertised; /* window in the last segment sent */
++    char error[64];
++} tcp_conn_t;
++
++static psre_net_if_t nic;
++static psre_net_status_t st;
++static void (*wait_hook)(void);
++static uint8_t txf[1536], rxf[1536];
++static arp_entry_t arp[ARP_ENTRIES];
++static udp_port_t udp_ports[UDP_PORTS];
++static tcp_conn_t tcp[PSRE_TCP_MAX];
++static uint16_t ip_id = 1;
++static uint64_t rng_state;
++
++/* ---- small helpers ------------------------------------------------------------------------------------- */
++static uint16_t get16(const uint8_t *p) {
++    return (uint16_t)((p[0] << 8) | p[1]);
++}
++
++static uint32_t get32(const uint8_t *p) {
++    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
++}
++
++static void put16(uint8_t *p, uint32_t v) {
++    p[0] = (uint8_t)(v >> 8);
++    p[1] = (uint8_t)v;
++}
++
++static void put32(uint8_t *p, uint32_t v) {
++    p[0] = (uint8_t)(v >> 24);
++    p[1] = (uint8_t)(v >> 16);
++    p[2] = (uint8_t)(v >> 8);
++    p[3] = (uint8_t)v;
++}
++
++static void copy(void *d, const void *s, uint32_t n) {
++    uint8_t *dd = (uint8_t *)d;
++    const uint8_t *ss = (const uint8_t *)s;
++    for (uint32_t i = 0; i < n; ++i) {
++        dd[i] = ss[i];
++    }
++}
++
++static void fill(void *d, uint8_t v, uint32_t n) {
++    uint8_t *dd = (uint8_t *)d;
++    for (uint32_t i = 0; i < n; ++i) {
++        dd[i] = v;
++    }
++}
++
++static bool mac_equal(const uint8_t *a, const uint8_t *b) {
++    for (int i = 0; i < 6; ++i) {
++        if (a[i] != b[i]) {
++            return false;
++        }
++    }
++    return true;
++}
++
++static void scopy(char *d, uint32_t cap, const char *s) {
++    uint32_t i = 0;
++    while (s && s[i] && i + 1u < cap) {
++        d[i] = s[i];
++        ++i;
++    }
++    d[i] = 0;
++}
++
++static uint64_t now(void) {
++    return psre_pit_ticks();
++}
++
++static uint32_t random32(void) {
++    if (!rng_state) {
++        uint32_t lo, hi;
++        __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
++        rng_state = (((uint64_t)hi << 32) | lo) ^ 0x9E3779B97F4A7C15ull ^ (now() << 17);
++        for (int i = 0; i < 6; ++i) {
++            rng_state ^= (uint64_t)nic.mac[i] << (8 * i);
++        }
++    }
++    rng_state ^= rng_state << 13;
++    rng_state ^= rng_state >> 7;
++    rng_state ^= rng_state << 17;
++    return (uint32_t)(rng_state >> 16);
++}
++
++static void idle(void) {
++    if (wait_hook) {
++        wait_hook();
++    }
++}
++
++void psre_net_set_wait_hook(void (*hook)(void)) {
++    wait_hook = hook;
++}
++
++const psre_net_status_t *psre_net_get_status(void) {
++    return &st;
++}
++
++void psre_net_format_ip(uint32_t ip, char out[16]) {
++    uint32_t n = 0;
++    for (int k = 3; k >= 0; --k) {
++        uint32_t b = (ip >> (8 * k)) & 0xFFu;
++        if (b >= 100u) {
++            out[n++] = (char)('0' + b / 100u);
++        }
++        if (b >= 10u) {
++            out[n++] = (char)('0' + (b / 10u) % 10u);
++        }
++        out[n++] = (char)('0' + b % 10u);
++        if (k) {
++            out[n++] = '.';
++        }
++    }
++    out[n] = 0;
++}
++
++bool psre_net_parse_ip(const char *t, uint32_t *ip) {
++    uint32_t v = 0;
++    for (int part = 0; part < 4; ++part) {
++        if (*t < '0' || *t > '9') {
++            return false;
++        }
++        uint32_t b = 0;
++        int digits = 0;
++        while (*t >= '0' && *t <= '9') {
++            b = b * 10u + (uint32_t)(*t++ - '0');
++            if (++digits > 3 || b > 255u) {
++                return false;
++            }
++        }
++        v = (v << 8) | b;
++        if (part < 3) {
++            if (*t != '.') {
++                return false;
++            }
++            ++t;
++        }
++    }
++    if (*t) {
++        return false;
++    }
++    *ip = v;
++    return true;
++}
++
++static uint32_t csum_add(uint32_t sum, const uint8_t *p, uint32_t n) {
++    for (uint32_t i = 0; i + 1u < n; i += 2u) {
++        sum += get16(p + i);
++    }
++    if (n & 1u) {
++        sum += (uint32_t)p[n - 1u] << 8;
++    }
++    return sum;
++}
++
++static uint16_t csum_fold(uint32_t sum) {
++    while (sum >> 16) {
++        sum = (sum & 0xFFFFu) + (sum >> 16);
++    }
++    return (uint16_t)~sum;
++}
++
++/* ---- Ethernet / ARP
++ * ----------------------------------------------------------------------------------------- */
++/* frame: a buffer with the payload at offset 14 (txf, or ARP's own buffer) */
++static bool eth_send_buf(uint8_t *frame, const uint8_t dst[6], uint16_t type, uint32_t payload_len) {
++    copy(frame, dst, 6);
++    copy(frame + 6, nic.mac, 6);
++    put16(frame + 12, type);
++    if (!nic.send || !nic.send(frame, 14u + payload_len)) {
++        return false;
++    }
++    ++st.tx_frames;
++    st.tx_bytes += 14u + payload_len;
++    return true;
++}
++
++static bool eth_send(const uint8_t dst[6], uint16_t type, uint32_t payload_len) {
++    return eth_send_buf(txf, dst, type, payload_len);
++}
++
++static const uint8_t broadcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
++
++static void arp_learn(uint32_t ip, const uint8_t mac[6]) {
++    if (!ip) {
++        return;
++    }
++    arp_entry_t *slot = &arp[0];
++    for (uint32_t i = 0; i < ARP_ENTRIES; ++i) {
++        if (arp[i].used && arp[i].ip == ip) {
++            slot = &arp[i];
++            break;
++        }
++        if (!arp[i].used || arp[i].ticks < slot->ticks) {
++            slot = &arp[i];
++        }
++    }
++    slot->used = true;
++    slot->ip = ip;
++    copy(slot->mac, mac, 6);
++    slot->ticks = now();
++}
++
++static const arp_entry_t *arp_find(uint32_t ip) {
++    for (uint32_t i = 0; i < ARP_ENTRIES; ++i) {
++        if (arp[i].used && arp[i].ip == ip && now() - arp[i].ticks < 600u * TICKS_PER_SECOND) {
++            return &arp[i];
++        }
++    }
++    return 0;
++}
++
++/* ARP has its own frame buffer: it is sent while a packet waits in txf for the answer */
++static uint8_t arpf[64];
++
++static void arp_send(uint16_t op, const uint8_t dst_mac[6], const uint8_t target_mac[6], uint32_t target_ip) {
++    uint8_t *a = arpf + 14;
++    put16(a, 1); /* Ethernet */
++    put16(a + 2, ETH_IPV4);
++    a[4] = 6;
++    a[5] = 4;
++    put16(a + 6, op);
++    copy(a + 8, nic.mac, 6);
++    put32(a + 14, st.ip);
++    copy(a + 18, target_mac, 6);
++    put32(a + 24, target_ip);
++    (void)eth_send_buf(arpf, dst_mac, ETH_ARP, 28);
++}
++
++static void arp_input(const uint8_t *a, uint32_t len) {
++    if (len < 28u || get16(a) != 1u || get16(a + 2) != ETH_IPV4 || a[4] != 6u || a[5] != 4u) {
++        return;
++    }
++    uint16_t op = get16(a + 6);
++    uint32_t sender_ip = get32(a + 14), target_ip = get32(a + 24);
++    if (!st.configured || target_ip != st.ip) {
++        if (op == 2u && arp_find(sender_ip)) {
++            arp_learn(sender_ip, a + 8); /* refresh known entries only */
++        }
++        return;
++    }
++    arp_learn(sender_ip, a + 8);
++    if (op == 1u) { /* who has our address: tell them (a host must answer this to be reachable) */
++        arp_send(2, a + 8, a + 8, sender_ip);
++        ++st.arp_replies_sent;
++    }
++}
++
++/* MAC for the next hop to ip; asks with ARP and waits up to ~3 s. */
++static bool next_hop_mac(uint32_t ip, uint8_t mac[6]) {
++    if (ip == 0xFFFFFFFFu || (st.mask && st.mask != 0xFFFFFFFFu && (ip | st.mask) == 0xFFFFFFFFu)) {
++        copy(mac, broadcast_mac, 6);
++        return true;
++    }
++    uint32_t hop = ip;
++    if (st.mask && (ip & st.mask) != (st.ip & st.mask)) {
++        if (!st.gateway) {
++            scopy(st.message, sizeof st.message,
++                  "no gateway (router) for addresses outside the local network");
++            return false;
++        }
++        hop = st.gateway;
++    }
++    for (int attempt = 0; attempt < 3; ++attempt) {
++        const arp_entry_t *e = arp_find(hop);
++        if (e) {
++            copy(mac, e->mac, 6);
++            return true;
++        }
++        static const uint8_t zero_mac[6] = {0, 0, 0, 0, 0, 0};
++        arp_send(1, broadcast_mac, zero_mac, hop);
++        uint64_t deadline = now() + TICKS_PER_SECOND;
++        while (now() < deadline) {
++            psre_net_poll();
++            e = arp_find(hop);
++            if (e) {
++                copy(mac, e->mac, 6);
++                return true;
++            }
++            idle();
++        }
++    }
++    char ipt[16];
++    psre_net_format_ip(hop, ipt);
++    scopy(st.message, sizeof st.message, "no answer from ");
++    uint32_t n = 0;
++    while (st.message[n]) {
++        ++n;
++    }
++    scopy(st.message + n, sizeof st.message - n, ipt);
++    return false;
++}
++
++/* ---- IPv4 --------------------------------------------------------------------------------------------- */
++/* payload is already in txf + 34; builds the IP header and sends. */
++static bool ip_send(uint32_t dst, uint8_t proto, uint32_t payload_len) {
++    uint8_t mac[6];
++    if (!next_hop_mac(dst, mac)) {
++        return false;
++    }
++    uint8_t *h = txf + 14;
++    h[0] = 0x45;
++    h[1] = 0;
++    put16(h + 2, 20u + payload_len);
++    put16(h + 4, ip_id++);
++    put16(h + 6, 0x4000); /* don't fragment */
++    h[8] = 64;
++    h[9] = proto;
++    put16(h + 10, 0);
++    put32(h + 12, st.ip);
++    put32(h + 16, dst);
++    put16(h + 10, csum_fold(csum_add(0, h, 20)));
++    return eth_send(mac, ETH_IPV4, 20u + payload_len);
++}
++
++static uint32_t pseudo_sum(uint32_t src, uint32_t dst, uint8_t proto, uint32_t len) {
++    uint32_t sum = (src >> 16) + (src & 0xFFFFu) + (dst >> 16) + (dst & 0xFFFFu);
++    return sum + proto + len;
++}
++
++/* ---- ICMP echo (ping) -----------------------------------------------------------------------------------
++ */
++static uint16_t ping_id;
++static uint16_t ping_seq_wanted;
++static bool ping_got;
++static uint8_t ping_ttl;
++static uint32_t ping_from;
++
++static void icmp_input(uint32_t src, uint8_t ttl, const uint8_t *p, uint32_t len) {
++    if (len < 8u || csum_fold(csum_add(0, p, len)) != 0) {
++        return;
++    }
++    if (p[0] == 0u && get16(p + 4) == ping_id && get16(p + 6) == ping_seq_wanted) { /* echo reply */
++        ping_got = true;
++        ping_ttl = ttl;
++        ping_from = src;
++    }
++    /* echo requests (type 8) are not answered: PSRE offers nothing on the network */
++}
++
++bool psre_net_ping(uint32_t ip, uint16_t seq, uint32_t timeout, uint32_t *rtt, uint8_t *ttl) {
++    if (!st.configured) {
++        scopy(st.message, sizeof st.message, "no IP address yet: run 'net up' (DHCP) or 'net static'");
++        return false;
++    }
++    if (!ping_id) {
++        ping_id = (uint16_t)(random32() | 1u);
++    }
++    uint8_t *p = txf + 34;
++    p[0] = 8;
++    p[1] = 0;
++    put16(p + 2, 0);
++    put16(p + 4, ping_id);
++    put16(p + 6, seq);
++    for (uint32_t i = 0; i < 32u; ++i) {
++        p[8 + i] = (uint8_t)('a' + i % 23u);
++    }
++    put16(p + 2, csum_fold(csum_add(0, p, 40)));
++    ping_seq_wanted = seq;
++    ping_got = false;
++    uint64_t start = now();
++    if (!ip_send(ip, PROTO_ICMP, 40)) {
++        return false;
++    }
++    while (now() - start < timeout) {
++        psre_net_poll();
++        if (ping_got && ping_from == ip) {
++            if (rtt) {
++                *rtt = (uint32_t)(now() - start);
++            }
++            if (ttl) {
++                *ttl = ping_ttl;
++            }
++            return true;
++        }
++        idle();
++    }
++    scopy(st.message, sizeof st.message, "no reply (timed out)");
++    return false;
++}
++
++/* ---- UDP
++ * ---------------------------------------------------------------------------------------------------- */
++static bool udp_bind(uint16_t port, udp_handler_t h) {
++    for (uint32_t i = 0; i < UDP_PORTS; ++i) {
++        if (!udp_ports[i].port || udp_ports[i].port == port) {
++            udp_ports[i].port = port;
++            udp_ports[i].handler = h;
++            return true;
++        }
++    }
++    return false;
++}
++
++static void udp_unbind(uint16_t port) {
++    for (uint32_t i = 0; i < UDP_PORTS; ++i) {
++        if (udp_ports[i].port == port) {
++            udp_ports[i].port = 0;
++            udp_ports[i].handler = 0;
++        }
++    }
++}
++
++/* data already at txf + 42 */
++static bool udp_send(uint32_t dst, uint16_t sport, uint16_t dport, uint32_t len) {
++    uint8_t *u = txf + 34;
++    put16(u, sport);
++    put16(u + 2, dport);
++    put16(u + 4, 8u + len);
++    put16(u + 6, 0);
++    uint16_t c = csum_fold(csum_add(pseudo_sum(st.ip, dst, PROTO_UDP, 8u + len), u, 8u + len));
++    put16(u + 6, c ? c : 0xFFFFu);
++    return ip_send(dst, PROTO_UDP, 8u + len);
++}
++
++static void udp_input(uint32_t src, uint32_t dst, const uint8_t *u, uint32_t len) {
++    if (len < 8u || get16(u + 4) < 8u || get16(u + 4) > len) {
++        return;
++    }
++    uint32_t ulen = get16(u + 4);
++    if (get16(u + 6) && csum_fold(csum_add(pseudo_sum(src, dst, PROTO_UDP, ulen), u, ulen)) != 0) {
++        ++st.rx_dropped;
++        return;
++    }
++    uint16_t dport = get16(u + 2);
++    for (uint32_t i = 0; i < UDP_PORTS; ++i) {
++        if (udp_ports[i].port == dport && udp_ports[i].handler) {
++            udp_ports[i].handler(src, get16(u), u + 8, ulen - 8u);
++            return;
++        }
++    }
++}
++
++/* ---- TCP input (the rest of TCP is further down) --------------------------------------------------------
++ */
++static void tcp_input(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t len);
++
++/* ---- receive path
++ * ------------------------------------------------------------------------------------------ */
++static void ip_input(const uint8_t *h, uint32_t len) {
++    if (len < 20u || (h[0] >> 4) != 4u) {
++        return;
++    }
++    uint32_t ihl = (uint32_t)(h[0] & 15u) * 4u;
++    uint32_t total = get16(h + 2);
++    if (ihl < 20u || total < ihl || total > len || csum_fold(csum_add(0, h, ihl)) != 0) {
++        ++st.rx_dropped;
++        return;
++    }
++    if (get16(h + 6) & 0x3FFFu) { /* a fragment: not supported */
++        ++st.rx_dropped;
++        return;
++    }
++    uint32_t src = get32(h + 12), dst = get32(h + 16);
++    bool ours = (st.configured && dst == st.ip) || dst == 0xFFFFFFFFu ||
++                (st.mask && st.mask != 0xFFFFFFFFu && (dst | st.mask) == 0xFFFFFFFFu) || !st.configured;
++    if (!ours) {
++        return;
++    }
++    const uint8_t *p = h + ihl;
++    uint32_t plen = total - ihl;
++    if (h[9] == PROTO_ICMP) {
++        icmp_input(src, h[8], p, plen);
++    } else if (h[9] == PROTO_UDP) {
++        udp_input(src, dst, p, plen);
++    } else if (h[9] == PROTO_TCP && st.configured && dst == st.ip) {
++        tcp_input(src, dst, p, plen);
++    }
++}
++
++static void tcp_timers(void);
++static void dhcp_timers(void);
++
++/* poll_depth > 1: polled from inside ip_send while it waits for an ARP answer. Then only ARP is handled:
++   anything else would build a reply in txf, where the waiting packet is (TCP sends dropped data again). */
++static int poll_depth;
++
++void psre_net_poll(void) {
++    if (!st.up || !nic.receive) {
++        return;
++    }
++    ++poll_depth;
++    for (int budget = 0; budget < 64; ++budget) {
++        uint32_t n = nic.receive(rxf, sizeof rxf);
++        if (!n) {
++            break;
++        }
++        ++st.rx_frames;
++        st.rx_bytes += n;
++        if (n < 14u) {
++            continue;
++        }
++        bool to_us = mac_equal(rxf, nic.mac) || mac_equal(rxf, broadcast_mac);
++        if (!to_us) {
++            continue;
++        }
++        uint16_t type = get16(rxf + 12);
++        if (type == ETH_ARP) {
++            arp_input(rxf + 14, n - 14u);
++        } else if (type == ETH_IPV4 && poll_depth == 1) {
++            ip_input(rxf + 14, n - 14u);
++        } else if (type == ETH_IPV4) {
++            ++st.rx_dropped;
++        }
++    }
++    if (poll_depth == 1) {
++        tcp_timers();
++        dhcp_timers();
++    }
++    --poll_depth;
++}
++
++void psre_net_sleep(uint32_t ticks) {
++    uint64_t until = now() + ticks;
++    while (now() < until) {
++        psre_net_poll();
++        idle();
++    }
++}
++
++void psre_net_attach(const psre_net_if_t *n) {
++    copy(&nic, n, sizeof nic);
++    st.attached = n && n->send && n->receive;
++    copy(st.mac, nic.mac, 6);
++}
++
++bool psre_net_up(void) {
++    if (!st.attached) {
++        scopy(st.message, sizeof st.message, "no network card (supported: Realtek RTL8111/8168)");
++        return false;
++    }
++    st.up = true;
++    return true;
++}
++
++void psre_net_down(void) {
++    for (int i = 0; i < PSRE_TCP_MAX; ++i) {
++        tcp[i].state = TCP_CLOSED;
++    }
++    st.up = st.configured = st.dhcp = false;
++    st.ip = st.mask = st.gateway = st.dns[0] = st.dns[1] = 0;
++    fill(arp, 0, sizeof arp);
++}
++
++void psre_net_set_static(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns) {
++    st.ip = ip;
++    st.mask = mask;
++    st.gateway = gateway;
++    st.dns[0] = dns;
++    st.dns[1] = 0;
++    st.dhcp = false;
++    st.configured = ip != 0;
++    fill(arp, 0, sizeof arp);
++}
++
++/* ---- DHCP client -----------------------------------------------------------------------------------------
++ */
++enum {
++    DHCP_IDLE,
++    DHCP_DISCOVER,
++    DHCP_REQUEST,
++    DHCP_BOUND
++};
++
++static int dhcp_state;
++static uint32_t dhcp_xid, dhcp_offer_ip, dhcp_offer_server;
++static bool dhcp_nak;
++static uint64_t dhcp_renew_at, dhcp_next_try, dhcp_expire_at;
++
++static void dhcp_send(uint8_t type, uint32_t requested, uint32_t server, uint32_t ciaddr) {
++    uint8_t *d = txf + 42;
++    fill(d, 0, 240 + 64);
++    d[0] = 1; /* request */
++    d[1] = 1; /* Ethernet */
++    d[2] = 6;
++    put32(d + 4, dhcp_xid);
++    put16(d + 10, ciaddr ? 0 : 0x8000); /* broadcast the answer: we have no address yet */
++    put32(d + 12, ciaddr);
++    copy(d + 28, nic.mac, 6);
++    put32(d + 236, 0x63825363u); /* magic cookie */
++    uint32_t o = 240;
++    d[o++] = 53;
++    d[o++] = 1;
++    d[o++] = type;
++    d[o++] = 61; /* client id */
++    d[o++] = 7;
++    d[o++] = 1;
++    copy(d + o, nic.mac, 6);
++    o += 6;
++    d[o++] = 12; /* host name */
++    d[o++] = 4;
++    copy(d + o, "PSRE", 4);
++    o += 4;
++    if (requested) {
++        d[o++] = 50;
++        d[o++] = 4;
++        put32(d + o, requested);
++        o += 4;
++    }
++    if (server) {
++        d[o++] = 54;
++        d[o++] = 4;
++        put32(d + o, server);
++        o += 4;
++    }
++    d[o++] = 55; /* parameters wanted: mask, router, DNS, lease, server id */
++    d[o++] = 5;
++    d[o++] = 1;
++    d[o++] = 3;
++    d[o++] = 6;
++    d[o++] = 51;
++    d[o++] = 54;
++    d[o++] = 255;
++    uint32_t saved_ip = st.ip;
++    if (!ciaddr) {
++        st.ip = 0; /* from 0.0.0.0 */
++    }
++    (void)udp_send(ciaddr && server ? server : 0xFFFFFFFFu, 68, 67, o);
++    st.ip = saved_ip;
++}
++
++static void dhcp_handler(uint32_t src, uint16_t sport, const uint8_t *d, uint32_t len) {
++    (void)src;
++    if (sport != 67u || len < 240u || d[0] != 2u || get32(d + 4) != dhcp_xid ||
++        get32(d + 236) != 0x63825363u || !mac_equal(d + 28, nic.mac)) {
++        return;
++    }
++    uint32_t yiaddr = get32(d + 16);
++    uint8_t type = 0;
++    uint32_t mask = 0, router = 0, dns1 = 0, dns2 = 0, lease = 0, server = 0;
++    for (uint32_t o = 240; o < len;) {
++        uint8_t code = d[o];
++        if (code == 255u) {
++            break;
++        }
++        if (code == 0u) {
++            ++o;
++            continue;
++        }
++        if (o + 1u >= len) {
++            break;
++        }
++        uint32_t l = d[o + 1];
++        const uint8_t *v = d + o + 2;
++        if (o + 2u + l > len) {
++            break;
++        }
++        if (code == 53u && l >= 1u) {
++            type = v[0];
++        } else if (code == 1u && l >= 4u) {
++            mask = get32(v);
++        } else if (code == 3u && l >= 4u) {
++            router = get32(v);
++        } else if (code == 6u && l >= 4u) {
++            dns1 = get32(v);
++            if (l >= 8u) {
++                dns2 = get32(v + 4);
++            }
++        } else if (code == 51u && l >= 4u) {
++            lease = get32(v);
++        } else if (code == 54u && l >= 4u) {
++            server = get32(v);
++        }
++        o += 2u + l;
++    }
++    if (type == 2u && dhcp_state == DHCP_DISCOVER && yiaddr) { /* OFFER */
++        dhcp_offer_ip = yiaddr;
++        dhcp_offer_server = server;
++        dhcp_state = DHCP_REQUEST;
++        dhcp_send(3, yiaddr, server, 0);
++        dhcp_next_try = now() + 3u * TICKS_PER_SECOND;
++    } else if (type == 5u && (dhcp_state == DHCP_REQUEST || dhcp_state == DHCP_BOUND)) { /* ACK */
++        bool renewal = dhcp_state == DHCP_BOUND;
++        st.ip = yiaddr;
++        st.mask = mask ? mask : 0xFFFFFF00u;
++        st.gateway = router;
++        st.dns[0] = dns1;
++        st.dns[1] = dns2;
++        st.dhcp_server = server ? server : dhcp_offer_server;
++        st.lease_seconds = lease ? lease : 3600u;
++        st.lease_start_ticks = now();
++        st.configured = st.dhcp = true;
++        uint64_t l = (uint64_t)st.lease_seconds * TICKS_PER_SECOND;
++        dhcp_renew_at = now() + l / 2u;
++        dhcp_expire_at = now() + l;
++        dhcp_state = DHCP_BOUND;
++        if (renewal) {
++            ++st.dhcp_renewals;
++        }
++    } else if (type == 6u) { /* NAK */
++        dhcp_nak = true;
++        if (dhcp_state == DHCP_BOUND) {
++            st.configured = false;
++            dhcp_state = DHCP_IDLE;
++        } else {
++            dhcp_state = DHCP_DISCOVER;
++        }
++    }
++}
++
++bool psre_net_dhcp(uint32_t timeout) {
++    if (!st.up && !psre_net_up()) {
++        return false;
++    }
++    if (!nic.link_up || !nic.link_up()) {
++        scopy(st.message, sizeof st.message, "no link: is the network cable plugged in?");
++        /* go on anyway: the link may come up during the wait */
++    }
++    st.configured = st.dhcp = false;
++    st.ip = 0;
++    dhcp_xid = random32();
++    dhcp_nak = false;
++    (void)udp_bind(68, dhcp_handler);
++    dhcp_state = DHCP_DISCOVER;
++    uint64_t start = now();
++    uint64_t next = 0;
++    uint32_t interval = 2u * TICKS_PER_SECOND;
++    while (now() - start < timeout) {
++        if (dhcp_state == DHCP_DISCOVER && now() >= next) {
++            dhcp_send(1, 0, 0, 0);
++            next = now() + interval;
++            interval = interval < 8u * TICKS_PER_SECOND ? interval * 2u : interval;
++        }
++        if (dhcp_state == DHCP_REQUEST && now() >= dhcp_next_try) { /* no ACK: start again */
++            dhcp_state = DHCP_DISCOVER;
++            next = 0;
++        }
++        psre_net_poll();
++        if (dhcp_state == DHCP_BOUND) {
++            scopy(st.message, sizeof st.message, "address received from DHCP");
++            return true;
++        }
++        idle();
++    }
++    dhcp_state = DHCP_IDLE;
++    scopy(st.message, sizeof st.message,
++          dhcp_nak ? "the DHCP server refused the address" : "no answer from a DHCP server (router)");
++    return false;
++}
++
++/* renew at half the lease, give the address up when it runs out */
++static void dhcp_timers(void) {
++    if (dhcp_state != DHCP_BOUND || !st.dhcp) {
++        return;
++    }
++    uint64_t t = now();
++    if (t >= dhcp_expire_at) {
++        st.configured = false;
++        dhcp_state = DHCP_IDLE;
++        scopy(st.message, sizeof st.message, "the DHCP lease ran out; run 'net up' again");
++        return;
++    }
++    if (t >= dhcp_renew_at) {
++        dhcp_renew_at = t + 60u * TICKS_PER_SECOND; /* again in a minute if no answer */
++        dhcp_send(3, 0, st.dhcp_server, st.ip);
++    }
++}
++
++/* ---- DNS -------------------------------------------------------------------------------------------------
++ */
++static uint16_t dns_id, dns_port;
++static bool dns_done, dns_failed;
++static uint32_t dns_answer;
++static uint8_t dns_rcode;
++
++/* skips a (possibly compressed) name; returns the offset after it or 0 */
++static uint32_t dns_skip_name(const uint8_t *m, uint32_t len, uint32_t o) {
++    for (int guard = 0; guard < 128 && o < len; ++guard) {
++        uint8_t l = m[o];
++        if (l == 0u) {
++            return o + 1u;
++        }
++        if ((l & 0xC0u) == 0xC0u) {
++            return o + 2u <= len ? o + 2u : 0u;
++        }
++        o += 1u + l;
++    }
++    return 0;
++}
++
++static void dns_handler(uint32_t src, uint16_t sport, const uint8_t *m, uint32_t len) {
++    (void)src;
++    if (sport != 53u || len < 12u || get16(m) != dns_id || !(m[2] & 0x80u)) {
++        return;
++    }
++    dns_rcode = m[3] & 15u;
++    uint32_t qd = get16(m + 4), an = get16(m + 6);
++    uint32_t o = 12;
++    for (uint32_t i = 0; i < qd && o; ++i) {
++        o = dns_skip_name(m, len, o);
++        o = o ? o + 4u : 0u;
++    }
++    for (uint32_t i = 0; i < an && o && o < len; ++i) {
++        o = dns_skip_name(m, len, o);
++        if (!o || o + 10u > len) {
++            break;
++        }
++        uint16_t type = get16(m + o), cls = get16(m + o + 2);
++        uint16_t rdlen = get16(m + o + 8);
++        o += 10u;
++        if (o + rdlen > len) {
++            break;
++        }
++        if (type == 1u && cls == 1u && rdlen == 4u) { /* A record (after any CNAMEs) */
++            dns_answer = get32(m + o);
++            dns_done = true;
++            return;
++        }
++        o += rdlen;
++    }
++    dns_failed = true;
++}
++
++bool psre_net_resolve(const char *name, uint32_t *ip, uint32_t timeout) {
++    if (psre_net_parse_ip(name, ip)) {
++        return true;
++    }
++    if (!st.configured) {
++        scopy(st.message, sizeof st.message, "no IP address yet: run 'net up'");
++        return false;
++    }
++    if (!st.dns[0]) {
++        scopy(st.message, sizeof st.message, "no DNS server known (set one with 'net static')");
++        return false;
++    }
++    uint32_t nlen = 0;
++    while (name[nlen]) {
++        ++nlen;
++    }
++    if (!nlen || nlen > 250u) {
++        scopy(st.message, sizeof st.message, "bad host name");
++        return false;
++    }
++    dns_port = (uint16_t)(49152u + random32() % 16000u);
++    (void)udp_bind(dns_port, dns_handler);
++    bool ok = false;
++    uint32_t per_try = timeout / 4u > TICKS_PER_SECOND ? timeout / 4u : TICKS_PER_SECOND;
++    for (int attempt = 0; attempt < 4 && !ok; ++attempt) {
++        uint32_t server = st.dns[(attempt & 1) && st.dns[1] ? 1 : 0];
++        dns_id = (uint16_t)random32();
++        dns_done = dns_failed = false;
++        uint8_t *q = txf + 42;
++        put16(q, dns_id);
++        put16(q + 2, 0x0100); /* recursion desired */
++        put16(q + 4, 1);
++        put16(q + 6, 0);
++        put16(q + 8, 0);
++        put16(q + 10, 0);
++        uint32_t o = 12;
++        uint32_t label = o++;
++        for (uint32_t i = 0; i <= nlen; ++i) {
++            if (i == nlen || name[i] == '.') {
++                uint32_t l = o - label - 1u;
++                if (l == 0u || l > 63u) {
++                    if (i == nlen && l == 0u && i > 0u) { /* trailing dot */
++                        break;
++                    }
++                    udp_unbind(dns_port);
++                    scopy(st.message, sizeof st.message, "bad host name");
++                    return false;
++                }
++                q[label] = (uint8_t)l;
++                label = o++;
++            } else {
++                q[o++] = (uint8_t)name[i];
++            }
++        }
++        q[label] = 0;
++        o = label + 1u;
++        put16(q + o, 1); /* A */
++        put16(q + o + 2, 1);
++        o += 4u;
++        if (!udp_send(server, dns_port, 53, o)) {
++            continue;
++        }
++        uint64_t deadline = now() + per_try;
++        while (now() < deadline && !dns_done && !dns_failed) {
++            psre_net_poll();
++            idle();
++        }
++        if (dns_done) {
++            *ip = dns_answer;
++            ok = true;
++        } else if (dns_failed) {
++            break; /* a real answer without an address: no point asking again */
++        }
++    }
++    udp_unbind(dns_port);
++    if (!ok) {
++        scopy(st.message, sizeof st.message,
++              dns_failed ? (dns_rcode == 3u ? "name not found" : "the name has no IPv4 address")
++                         : "no answer from the DNS server");
++    }
++    return ok;
++}
++
++/* ---- TCP
++ * ----------------------------------------------------------------------------------------------------- */
++static bool seq_lt(uint32_t a, uint32_t b) {
++    return (int32_t)(a - b) < 0;
++}
++
++static bool seq_le(uint32_t a, uint32_t b) {
++    return (int32_t)(a - b) <= 0;
++}
++
++static uint32_t rx_free(const tcp_conn_t *c) {
++    return TCP_RX_BUF - c->rx_len;
++}
++
++/* builds and sends one TCP segment; data may be 0 */
++static bool tcp_raw(uint32_t rip, uint16_t lport, uint16_t rport, uint32_t seq, uint32_t ack, uint8_t flags,
++                    uint32_t wnd, const uint8_t *data, uint32_t len) {
++    uint8_t *t = txf + 34;
++    uint32_t hlen = (flags & F_SYN) ? 24u : 20u;
++    put16(t, lport);
++    put16(t + 2, rport);
++    put32(t + 4, seq);
++    put32(t + 8, (flags & F_ACK) ? ack : 0u);
++    t[12] = (uint8_t)((hlen / 4u) << 4);
++    t[13] = flags;
++    put16(t + 14, wnd > 0xFFFFu ? 0xFFFFu : wnd);
++    put16(t + 16, 0);
++    put16(t + 18, 0);
++    if (flags & F_SYN) {
++        t[20] = 2; /* MSS */
++        t[21] = 4;
++        put16(t + 22, TCP_MSS);
++    }
++    for (uint32_t i = 0; i < len; ++i) {
++        t[hlen + i] = data[i];
++    }
++    put16(t + 16, csum_fold(csum_add(pseudo_sum(st.ip, rip, PROTO_TCP, hlen + len), t, hlen + len)));
++    return ip_send(rip, PROTO_TCP, hlen + len);
++}
++
++/* one segment of connection c: data[0..len) from the transmit buffer at offset off */
++static bool tcp_segment(tcp_conn_t *c, uint8_t flags, uint32_t seq, uint32_t off, uint32_t len) {
++    uint32_t wnd = rx_free(c) > 0xFFFFu ? 0xFFFFu : rx_free(c);
++    c->advertised = wnd;
++    return tcp_raw(c->remote_ip, c->local_port, c->remote_port, seq, c->rcv_nxt, flags, wnd, c->tx + off,
++                   len);
++}
++
++static void tcp_ack_now(tcp_conn_t *c) {
++    (void)tcp_segment(c, F_ACK, c->snd_nxt, 0, 0);
++}
++
++/* sends data not yet sent (as far as the window allows), then our FIN if wanted */
++static void tcp_output(tcp_conn_t *c) {
++    if (c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT && c->state != TCP_FIN_WAIT_1 &&
++        c->state != TCP_LAST_ACK) {
++        return;
++    }
++    uint32_t in_flight = c->snd_nxt - c->snd_una - (c->fin_sent ? 1u : 0u);
++    uint32_t window = c->snd_wnd ? c->snd_wnd : 1u;
++    while (in_flight < c->tx_len && in_flight < window) {
++        uint32_t n = c->tx_len - in_flight;
++        uint32_t mss = c->peer_mss ? c->peer_mss : 536u;
++        if (n > mss) {
++            n = mss;
++        }
++        if (n > window - in_flight) {
++            n = window - in_flight;
++        }
++        if (!tcp_segment(c, F_ACK | F_PSH, c->snd_nxt, in_flight, n)) {
++            return;
++        }
++        c->snd_nxt += n;
++        in_flight += n;
++        if (!c->rto_at) {
++            c->rto_at = now() + c->rto;
++        }
++    }
++    if (c->fin_wanted && !c->fin_sent && in_flight == c->tx_len) {
++        if (tcp_segment(c, F_FIN | F_ACK, c->snd_nxt, 0, 0)) {
++            c->fin_sent = true;
++            ++c->snd_nxt;
++            c->state = c->state == TCP_CLOSE_WAIT ? TCP_LAST_ACK : TCP_FIN_WAIT_1;
++            if (!c->rto_at) {
++                c->rto_at = now() + c->rto;
++            }
++        }
++    }
++}
++
++static void tcp_fail(tcp_conn_t *c, const char *why) {
++    scopy(c->error, sizeof c->error, why);
++    c->state = TCP_DONE;
++}
++
++static void tcp_send_reset(uint32_t src, const uint8_t *t, uint32_t datalen) {
++    uint8_t flags = t[13];
++    if (flags & F_RST) {
++        return;
++    }
++    if (flags & F_ACK) {
++        (void)tcp_raw(src, get16(t + 2), get16(t), get32(t + 8), 0, F_RST, 0, 0, 0);
++    } else {
++        uint32_t ack = get32(t + 4) + datalen + ((flags & F_SYN) ? 1u : 0u) + ((flags & F_FIN) ? 1u : 0u);
++        (void)tcp_raw(src, get16(t + 2), get16(t), 0, ack, F_RST | F_ACK, 0, 0, 0);
++    }
++    ++st.tcp_resets_sent;
++}
++
++static void tcp_input(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t len) {
++    if (len < 20u || csum_fold(csum_add(pseudo_sum(src, dst, PROTO_TCP, len), t, len)) != 0) {
++        ++st.rx_dropped;
++        return;
++    }
++    uint32_t hlen = (uint32_t)(t[12] >> 4) * 4u;
++    if (hlen < 20u || hlen > len) {
++        return;
++    }
++    uint16_t sport = get16(t), dport = get16(t + 2);
++    uint32_t seq = get32(t + 4), ack = get32(t + 8);
++    uint8_t flags = t[13];
++    uint32_t wnd = get16(t + 14);
++    const uint8_t *data = t + hlen;
++    uint32_t dlen = len - hlen;
++    tcp_conn_t *c = 0;
++    for (int i = 0; i < PSRE_TCP_MAX; ++i) {
++        if (tcp[i].state != TCP_CLOSED && tcp[i].state != TCP_DONE && tcp[i].remote_ip == src &&
++            tcp[i].remote_port == sport && tcp[i].local_port == dport) {
++            c = &tcp[i];
++        }
++    }
++    if (!c) {
++        tcp_send_reset(src, t, dlen); /* nothing listens here */
++        return;
++    }
++    if (c->state == TCP_SYN_SENT) {
++        if ((flags & F_ACK) && ack != c->iss + 1u) {
++            if (!(flags & F_RST)) {
++                tcp_send_reset(src, t, dlen);
++            }
++            return;
++        }
++        if (flags & F_RST) {
++            if (flags & F_ACK) {
++                c->reset = true;
++                tcp_fail(c, "connection refused");
++            }
++            return;
++        }
++        if ((flags & F_SYN) && (flags & F_ACK)) {
++            c->rcv_nxt = seq + 1u;
++            c->snd_una = ack;
++            c->snd_wnd = wnd;
++            c->peer_mss = 536u;
++            for (uint32_t o = 20; o + 1u < hlen;) { /* options: MSS */
++                uint8_t kind = t[o];
++                if (kind == 0u) {
++                    break;
++                }
++                if (kind == 1u) {
++                    ++o;
++                    continue;
++                }
++                uint8_t l = t[o + 1];
++                if (l < 2u || o + l > hlen) {
++                    break;
++                }
++                if (kind == 2u && l == 4u) {
++                    c->peer_mss = get16(t + o + 2);
++                }
++                o += l;
++            }
++            if (c->peer_mss > TCP_MSS) {
++                c->peer_mss = TCP_MSS;
++            }
++            c->state = TCP_ESTABLISHED;
++            c->rto_at = 0;
++            c->retries = 0;
++            tcp_ack_now(c);
++        }
++        return;
++    }
++    /* synchronized states */
++    if (flags & F_RST) {
++        if (seq_le(c->rcv_nxt, seq) && seq_lt(seq, c->rcv_nxt + (c->advertised ? c->advertised : 1u))) {
++            c->reset = true;
++            tcp_fail(c, "the connection was reset by the server");
++        }
++        return;
++    }
++    if (flags & F_SYN) { /* a SYN now is a retransmitted SYN-ACK: answer with an ACK */
++        tcp_ack_now(c);
++        return;
++    }
++    if (flags & F_ACK) {
++        if (seq_lt(c->snd_una, ack) && seq_le(ack, c->snd_nxt)) {
++            uint32_t acked = ack - c->snd_una;
++            bool fin_acked = c->fin_sent && ack == c->snd_nxt;
++            uint32_t data_acked = acked - (fin_acked ? 1u : 0u);
++            if (data_acked > c->tx_len) {
++                data_acked = c->tx_len;
++            }
++            for (uint32_t i = data_acked; i < c->tx_len; ++i) {
++                c->tx[i - data_acked] = c->tx[i];
++            }
++            c->tx_len -= data_acked;
++            c->snd_una = ack;
++            c->retries = 0;
++            c->rto = c->rto > 100u ? c->rto : 100u;
++            c->rto_at = c->snd_una == c->snd_nxt ? 0 : now() + c->rto;
++            if (fin_acked) {
++                if (c->state == TCP_FIN_WAIT_1) {
++                    c->state = TCP_FIN_WAIT_2;
++                } else if (c->state == TCP_CLOSING || c->state == TCP_LAST_ACK) {
++                    c->state = TCP_DONE;
++                }
++            }
++        }
++        c->snd_wnd = wnd;
++    }
++    bool need_ack = false;
++    if (dlen) {
++        if (seq == c->rcv_nxt &&
++            (c->state == TCP_ESTABLISHED || c->state == TCP_FIN_WAIT_1 || c->state == TCP_FIN_WAIT_2)) {
++            uint32_t take = dlen < rx_free(c) ? dlen : rx_free(c);
++            for (uint32_t i = 0; i < take; ++i) {
++                c->rx[(c->rx_head + c->rx_len + i) % TCP_RX_BUF] = data[i];
++            }
++            c->rx_len += take;
++            c->rcv_nxt += take;
++            if (take < dlen) {
++                flags &= (uint8_t)~F_FIN; /* the FIN comes after data we could not take */
++            }
++        } else if (seq_lt(seq, c->rcv_nxt) && seq_lt(c->rcv_nxt, seq + dlen) &&
++                   (c->state == TCP_ESTABLISHED || c->state == TCP_FIN_WAIT_1 ||
++                    c->state == TCP_FIN_WAIT_2)) {
++            /* partly old data: take the new part */
++            uint32_t skip = c->rcv_nxt - seq;
++            uint32_t rest = dlen - skip;
++            uint32_t take = rest < rx_free(c) ? rest : rx_free(c);
++            for (uint32_t i = 0; i < take; ++i) {
++                c->rx[(c->rx_head + c->rx_len + i) % TCP_RX_BUF] = data[skip + i];
++            }
++            c->rx_len += take;
++            c->rcv_nxt += take;
++            if (take < rest) {
++                flags &= (uint8_t)~F_FIN;
++            }
++        } else {
++            flags &= (uint8_t)~F_FIN; /* out of order: dropped; the duplicate ACK asks again */
++        }
++        need_ack = true;
++    }
++    if ((flags & F_FIN) && seq + dlen == c->rcv_nxt) {
++        ++c->rcv_nxt;
++        c->fin_received = true;
++        need_ack = true;
++        if (c->state == TCP_ESTABLISHED) {
++            c->state = TCP_CLOSE_WAIT;
++        } else if (c->state == TCP_FIN_WAIT_1) {
++            c->state = TCP_CLOSING;
++        } else if (c->state == TCP_FIN_WAIT_2) {
++            c->state = TCP_DONE; /* no TIME-WAIT: the next connection uses another port */
++        }
++    }
++    if (need_ack) {
++        tcp_ack_now(c);
++    }
++    tcp_output(c);
++}
++
++static void tcp_timers(void) {
++    uint64_t t = now();
++    for (int i = 0; i < PSRE_TCP_MAX; ++i) {
++        tcp_conn_t *c = &tcp[i];
++        if (c->state == TCP_CLOSED || c->state == TCP_DONE || !c->rto_at || t < c->rto_at) {
++            continue;
++        }
++        if (++c->retries > TCP_MAX_RETRIES) {
++            c->timed_out = true;
++            tcp_fail(c,
++                     c->state == TCP_SYN_SENT ? "no answer from the server" : "the server stopped answering");
++            continue;
++        }
++        c->rto = c->rto * 2u > 6000u ? 6000u : c->rto * 2u;
++        c->rto_at = t + c->rto;
++        if (c->state == TCP_SYN_SENT) {
++            (void)tcp_segment(c, F_SYN, c->iss, 0, 0);
++            continue;
++        }
++        /* go back to the oldest unacknowledged byte and send again */
++        bool fin_was_sent = c->fin_sent && c->snd_nxt - c->snd_una == c->tx_len + 1u;
++        c->snd_nxt = c->snd_una;
++        if (fin_was_sent) {
++            c->fin_sent = false;
++            if (c->state == TCP_FIN_WAIT_1) {
++                c->state = TCP_ESTABLISHED;
++            } else if (c->state == TCP_LAST_ACK) {
++                c->state = TCP_CLOSE_WAIT;
++            } else if (c->state == TCP_CLOSING) {
++                c->state = TCP_CLOSE_WAIT; /* FIN received, ours to send again */
++            }
++        }
++        uint32_t saved_wnd = c->snd_wnd;
++        if (!c->snd_wnd) {
++            c->snd_wnd = 1; /* window probe */
++        }
++        tcp_output(c);
++        c->snd_wnd = saved_wnd;
++    }
++}
++
++static tcp_conn_t *conn(int h) {
++    return (h >= 0 && h < PSRE_TCP_MAX) ? &tcp[h] : 0;
++}
++
++int psre_tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout) {
++    if (!st.configured) {
++        scopy(st.message, sizeof st.message, "no IP address yet: run 'net up'");
++        return -1;
++    }
++    int h = -1;
++    for (int i = 0; i < PSRE_TCP_MAX; ++i) {
++        if (tcp[i].state == TCP_CLOSED || tcp[i].state == TCP_DONE) {
++            h = i;
++            break;
++        }
++    }
++    if (h < 0) {
++        scopy(st.message, sizeof st.message, "too many connections open");
++        return -1;
++    }
++    tcp_conn_t *c = &tcp[h];
++    c->state = TCP_CLOSED;
++    c->remote_ip = ip;
++    c->remote_port = port;
++    c->local_port = (uint16_t)(49152u + random32() % 16000u);
++    c->iss = random32();
++    c->snd_una = c->iss;
++    c->snd_nxt = c->iss + 1u;
++    c->rcv_nxt = 0;
++    c->snd_wnd = 0;
++    c->peer_mss = 536u;
++    c->rx_head = c->rx_len = c->tx_len = 0;
++    c->fin_wanted = c->fin_sent = c->fin_received = c->reset = c->timed_out = false;
++    c->rto = TICKS_PER_SECOND;
++    c->retries = 0;
++    c->error[0] = 0;
++    c->state = TCP_SYN_SENT;
++    if (!tcp_segment(c, F_SYN, c->iss, 0, 0)) {
++        c->state = TCP_CLOSED;
++        return -1; /* st.message says why (no ARP answer, no gateway) */
++    }
++    c->rto_at = now() + c->rto;
++    uint64_t start = now();
++    while (now() - start < timeout) {
++        psre_net_poll();
++        if (c->state == TCP_ESTABLISHED) {
++            return h;
++        }
++        if (c->state == TCP_DONE) {
++            scopy(st.message, sizeof st.message, c->error);
++            c->state = TCP_CLOSED;
++            return -1;
++        }
++        idle();
++    }
++    c->state = TCP_CLOSED;
++    scopy(st.message, sizeof st.message, "no answer from the server (timed out)");
++    return -1;
++}
++
++bool psre_tcp_send(int h, const void *data, uint32_t len, uint32_t timeout) {
++    tcp_conn_t *c = conn(h);
++    if (!c || (c->state != TCP_ESTABLISHED && c->state != TCP_CLOSE_WAIT) || c->fin_wanted) {
++        return false;
++    }
++    const uint8_t *p = (const uint8_t *)data;
++    uint64_t start = now();
++    while (len) {
++        uint32_t room = TCP_TX_BUF - c->tx_len;
++        uint32_t n = len < room ? len : room;
++        for (uint32_t i = 0; i < n; ++i) {
++            c->tx[c->tx_len + i] = p[i];
++        }
++        c->tx_len += n;
++        p += n;
++        len -= n;
++        tcp_output(c);
++        while (len && TCP_TX_BUF - c->tx_len == 0u) { /* wait for acknowledgements */
++            if (now() - start >= timeout || c->state == TCP_DONE) {
++                return false;
++            }
++            psre_net_poll();
++            idle();
++        }
++    }
++    return true;
++}
++
++int32_t psre_tcp_recv(int h, void *buffer, uint32_t cap, uint32_t timeout) {
++    tcp_conn_t *c = conn(h);
++    if (!c || c->state == TCP_CLOSED) {
++        return -1;
++    }
++    uint64_t start = now();
++    for (;;) {
++        psre_net_poll();
++        if (c->rx_len) {
++            uint32_t n = c->rx_len < cap ? c->rx_len : cap;
++            uint8_t *d = (uint8_t *)buffer;
++            for (uint32_t i = 0; i < n; ++i) {
++                d[i] = c->rx[(c->rx_head + i) % TCP_RX_BUF];
++            }
++            c->rx_head = (c->rx_head + n) % TCP_RX_BUF;
++            c->rx_len -= n;
++            /* the window opened again after being small: tell the server */
++            if (c->advertised < 2u * TCP_MSS && rx_free(c) >= TCP_RX_BUF / 2u && c->state != TCP_DONE) {
++                tcp_ack_now(c);
++            }
++            return (int32_t)n;
++        }
++        if (c->fin_received) {
++            return 0;
++        }
++        if (c->state == TCP_DONE) {
++            return c->reset || c->timed_out ? -1 : 0;
++        }
++        if (now() - start >= timeout) {
++            return -2;
++        }
++        idle();
++    }
++}
++
++const char *psre_tcp_error(int h) {
++    tcp_conn_t *c = conn(h);
++    return c && c->error[0] ? c->error : "";
++}
++
++void psre_tcp_close(int h) {
++    tcp_conn_t *c = conn(h);
++    if (!c || c->state == TCP_CLOSED) {
++        return;
++    }
++    if (c->state == TCP_ESTABLISHED || c->state == TCP_CLOSE_WAIT) {
++        c->fin_wanted = true;
++        tcp_output(c);
++        uint64_t start = now();
++        while (now() - start < 2u * TICKS_PER_SECOND && c->state != TCP_DONE && c->state != TCP_FIN_WAIT_2) {
++            psre_net_poll();
++            idle();
++        }
++    }
++    if (c->state != TCP_DONE && c->state != TCP_FIN_WAIT_2) {
++        (void)tcp_segment(c, F_RST | F_ACK, c->snd_nxt, 0, 0); /* did not close in time: reset */
++    }
++    c->state = TCP_CLOSED;
++}
+diff --git a/kernel/src/m078/net_boot.c b/kernel/src/m078/net_boot.c
+new file mode 100644
+index 0000000..2fc45b7
+--- /dev/null
++++ b/kernel/src/m078/net_boot.c
+@@ -0,0 +1,56 @@
++/*
++ * M078 - kernel glue: finds the network card (M077) at boot, attaches it to the stack, and keeps the stack
++ * polled from the event loop (M050) once networking is on, so ARP questions are answered and the
++ * receive ring does not fill up. While a command waits for the network, the screen is redrawn a few
++ * times a second so the terminal shows its output.
++ */
++#include <psre/m078/net.h>
++#include <psre/m003/pit.h>
++#include <psre/m031/framebuffer.h>
++#include <psre/m034/window.h>
++#include <psre/m050/event_loop.h>
++#include <psre/m077/nic.h>
++#include <psre/serial.h>
++
++static bool scheduled;
++static uint64_t last_redraw;
++
++static void wait_hook(void) {
++    uint64_t t = psre_pit_ticks();
++    if (t - last_redraw >= 25u) { /* 4 times a second */
++        last_redraw = t;
++        (void)psre_m034_render();
++        (void)psre_m031_present();
++    }
++    __asm__ volatile("sti; hlt" ::: "memory"); /* until the next timer tick or network/USB interrupt */
++}
++
++static void poll_task(void *ctx) {
++    (void)ctx;
++    psre_net_poll();
++}
++
++void psre_net_schedule(void) {
++    if (scheduled) {
++        return;
++    }
++    psre_m050_task_id_t id;
++    scheduled = psre_m050_register(poll_task, 0, 5, &id); /* every 50 ms */
++}
++
++void psre_net_boot_initialize(void) {
++    if (!psre_nic_initialize()) {
++        return;
++    }
++    const psre_nic_status_t *n = psre_nic_get_status();
++    psre_net_if_t nif;
++    nif.send = psre_nic_send;
++    nif.receive = psre_nic_receive;
++    nif.link_up = psre_nic_link_up;
++    for (int i = 0; i < 6; ++i) {
++        nif.mac[i] = n->mac[i];
++    }
++    psre_net_attach(&nif);
++    psre_net_set_wait_hook(wait_hook);
++    serial_write("[M078] Network stack ready; off until 'net up'.\n");
++}
+diff --git a/kernel/src/m078/net_cmd.c b/kernel/src/m078/net_cmd.c
+new file mode 100644
+index 0000000..d83b224
+--- /dev/null
++++ b/kernel/src/m078/net_cmd.c
+@@ -0,0 +1,575 @@
++/*
++ * M078 - terminal commands for the network:
++ *   net [status]            card, link and address
++ *   net up                  start networking and get an address by DHCP
++ *   net static IP/BITS GATEWAY [DNS]   or   net static IP MASK GATEWAY [DNS]
++ *   net down
++ *   ping HOST [COUNT]
++ *   nslookup NAME
++ *   http URL                show the answer (status, type, the first 1 KB)
++ *   wget URL [PATH]         save the file onto the USB stick (FAT32)
++ */
++#include <psre/m078/net.h>
++#include <psre/m006/fs.h>
++#include <psre/m071/volumes.h>
++#include <psre/m076/copy.h>
++#include <psre/m077/nic.h>
++#include <psre/serial.h>
++
++#define TICKS_PER_SECOND 100u
++
++void psre_net_schedule(void); /* net_boot.c: keeps the stack polled from the event loop */
++
++static bool equal(const char *a, const char *b) {
++    while (*a && *a == *b) {
++        ++a;
++        ++b;
++    }
++    return *a == *b;
++}
++
++static void put_u64(uint64_t v) {
++    char b[24];
++    int n = 0;
++    do {
++        b[n++] = (char)('0' + v % 10u);
++        v /= 10u;
++    } while (v);
++    while (n) {
++        serial_write_char(b[--n]);
++    }
++}
++
++static void put_ip(uint32_t ip) {
++    char t[16];
++    psre_net_format_ip(ip, t);
++    serial_write(t);
++}
++
++static void put_size(uint64_t bytes) {
++    if (bytes < 10240u) {
++        put_u64(bytes);
++        serial_write(" bytes");
++    } else if (bytes < 10u * 1024u * 1024u) {
++        put_u64(bytes / 1024u);
++        serial_write(" KB");
++    } else {
++        put_u64(bytes / (1024u * 1024u));
++        serial_write(".");
++        put_u64((bytes % (1024u * 1024u)) * 10u / (1024u * 1024u));
++        serial_write(" MB");
++    }
++}
++
++/* splits the next word off *p (quotes allowed); returns false if none */
++static bool next_word(const char **p, char *out, uint32_t cap) {
++    const char *s = *p;
++    while (*s == ' ') {
++        ++s;
++    }
++    if (!*s) {
++        return false;
++    }
++    uint32_t n = 0;
++    if (*s == '"') {
++        ++s;
++        while (*s && *s != '"') {
++            if (n + 1u < cap) {
++                out[n++] = *s;
++            }
++            ++s;
++        }
++        if (*s == '"') {
++            ++s;
++        }
++    } else {
++        while (*s && *s != ' ') {
++            if (n + 1u < cap) {
++                out[n++] = *s;
++            }
++            ++s;
++        }
++    }
++    out[n] = 0;
++    *p = s;
++    return true;
++}
++
++static void print_config(void) {
++    const psre_nic_status_t *n = psre_nic_get_status();
++    const psre_net_status_t *s = psre_net_get_status();
++    psre_nic_report();
++    if (!n->present) {
++        return;
++    }
++    serial_write("[M078] Network: ");
++    if (!s->up) {
++        serial_write("off. Start it with 'net up' (DHCP) or 'net static'.\n");
++        return;
++    }
++    if (!s->configured) {
++        serial_write("on, no address");
++        if (s->message[0]) {
++            serial_write(" (");
++            serial_write(s->message);
++            serial_write(")");
++        }
++        serial_write("\n");
++        return;
++    }
++    serial_write("on");
++    serial_write(s->dhcp ? " (DHCP)\n" : " (static)\n");
++    serial_write("[M078]   address  ");
++    put_ip(s->ip);
++    serial_write("   mask ");
++    put_ip(s->mask);
++    serial_write("\n[M078]   gateway  ");
++    put_ip(s->gateway);
++    serial_write("   DNS ");
++    put_ip(s->dns[0]);
++    if (s->dns[1]) {
++        serial_write(", ");
++        put_ip(s->dns[1]);
++    }
++    if (s->dhcp) {
++        serial_write("\n[M078]   lease    ");
++        put_u64(s->lease_seconds / 60u);
++        serial_write(" min from ");
++        put_ip(s->dhcp_server);
++    }
++    serial_write("\n[M078]   frames   sent ");
++    put_u64(s->tx_frames);
++    serial_write(", received ");
++    put_u64(s->rx_frames);
++    serial_write("\n");
++}
++
++static bool net_up(void) {
++    if (!psre_net_up()) {
++        serial_write("[M078] ");
++        serial_write(psre_net_get_status()->message);
++        serial_write("\n");
++        return false;
++    }
++    psre_net_schedule();
++    if (!psre_nic_link_up()) {
++        serial_write("[M078] No link yet: is the network cable plugged in? Waiting...\n");
++    }
++    serial_write("[M078] Asking for an address (DHCP)...\n");
++    if (!psre_net_dhcp(15u * TICKS_PER_SECOND)) {
++        serial_write("[M078] DHCP failed: ");
++        serial_write(psre_net_get_status()->message);
++        serial_write(".\n[M078] Set an address by hand: net static 192.168.1.50/24 192.168.1.1 8.8.8.8\n");
++        return false;
++    }
++    print_config();
++    return true;
++}
++
++static uint32_t prefix_mask(uint32_t bits) {
++    return bits == 0u ? 0u : 0xFFFFFFFFu << (32u - bits);
++}
++
++static void net_static(const char *args) {
++    char a[32], b[32], c[32], d[32];
++    const char *p = args;
++    bool ha = next_word(&p, a, sizeof a), hb = next_word(&p, b, sizeof b);
++    bool hc = next_word(&p, c, sizeof c), hd = next_word(&p, d, sizeof d);
++    uint32_t ip = 0, mask = 0, gw = 0, dns = 0;
++    bool ok = ha && hb;
++    /* "IP/BITS GW [DNS]" */
++    char *slash = 0;
++    for (char *q = a; *q; ++q) {
++        if (*q == '/') {
++            slash = q;
++        }
++    }
++    if (ok && slash) {
++        *slash = 0;
++        uint32_t bits = 0;
++        for (const char *q = slash + 1; *q >= '0' && *q <= '9'; ++q) {
++            bits = bits * 10u + (uint32_t)(*q - '0');
++        }
++        ok = psre_net_parse_ip(a, &ip) && bits >= 1u && bits <= 30u && psre_net_parse_ip(b, &gw) &&
++             (!hc || psre_net_parse_ip(c, &dns));
++        mask = prefix_mask(bits);
++    } else if (ok) { /* "IP MASK GW [DNS]" */
++        ok = hc && psre_net_parse_ip(a, &ip) && psre_net_parse_ip(b, &mask) && psre_net_parse_ip(c, &gw) &&
++             (!hd || psre_net_parse_ip(d, &dns));
++    }
++    if (!ok) {
++        serial_write(
++            "Usage: net static IP/BITS GATEWAY [DNS]   e.g. net static 192.168.1.50/24 192.168.1.1 8.8.8.8\n"
++            "       net static IP MASK GATEWAY [DNS]\n");
++        return;
++    }
++    if (!psre_net_up()) {
++        serial_write("[M078] ");
++        serial_write(psre_net_get_status()->message);
++        serial_write("\n");
++        return;
++    }
++    psre_net_schedule();
++    psre_net_set_static(ip, mask, gw, dns);
++    print_config();
++}
++
++static void ping(const char *args) {
++    char host[128], count_text[16];
++    const char *p = args;
++    if (!next_word(&p, host, sizeof host)) {
++        serial_write("Usage: ping HOST [COUNT]   e.g. ping 8.8.8.8\n");
++        return;
++    }
++    uint32_t count = 4;
++    if (next_word(&p, count_text, sizeof count_text)) {
++        count = 0;
++        for (const char *q = count_text; *q >= '0' && *q <= '9'; ++q) {
++            count = count * 10u + (uint32_t)(*q - '0');
++        }
++        count = count < 1u ? 1u : count > 100u ? 100u : count;
++    }
++    uint32_t ip;
++    if (!psre_net_resolve(host, &ip, 8u * TICKS_PER_SECOND)) {
++        serial_write("ping: ");
++        serial_write(host);
++        serial_write(": ");
++        serial_write(psre_net_get_status()->message);
++        serial_write("\n");
++        return;
++    }
++    serial_write("Pinging ");
++    serial_write(host);
++    char ipt[16];
++    psre_net_format_ip(ip, ipt);
++    if (!equal(ipt, host)) {
++        serial_write(" [");
++        serial_write(ipt);
++        serial_write("]");
++    }
++    serial_write(":\n");
++    uint32_t received = 0, best = 0xFFFFFFFFu, worst = 0, total = 0;
++    for (uint32_t i = 0; i < count; ++i) {
++        uint32_t rtt = 0;
++        uint8_t ttl = 0;
++        if (psre_net_ping(ip, (uint16_t)(i + 1u), 2u * TICKS_PER_SECOND, &rtt, &ttl)) {
++            uint32_t ms = rtt * 10u;
++            serial_write("Reply from ");
++            serial_write(ipt);
++            serial_write(": time");
++            serial_write(ms < 10u ? "<10" : "=");
++            if (ms >= 10u) {
++                put_u64(ms);
++            }
++            serial_write(" ms TTL=");
++            put_u64(ttl);
++            serial_write("\n");
++            ++received;
++            best = ms < best ? ms : best;
++            worst = ms > worst ? ms : worst;
++            total += ms;
++            if (i + 1u < count && rtt < TICKS_PER_SECOND) {
++                psre_net_sleep(TICKS_PER_SECOND - rtt); /* about one ping per second */
++            }
++        } else {
++            serial_write("Request timed out (");
++            serial_write(psre_net_get_status()->message);
++            serial_write(").\n");
++        }
++    }
++    serial_write("Sent ");
++    put_u64(count);
++    serial_write(", received ");
++    put_u64(received);
++    serial_write(" (");
++    put_u64((count - received) * 100u / count);
++    serial_write("% lost)");
++    if (received && worst < 10u) {
++        serial_write(", all under 10 ms");
++    } else if (received) {
++        serial_write(", times ");
++        put_u64(best);
++        serial_write("/");
++        put_u64(total / received);
++        serial_write("/");
++        put_u64(worst);
++        serial_write(" ms (min/avg/max, 10 ms steps)");
++    }
++    serial_write("\n");
++}
++
++static void nslookup(const char *args) {
++    char host[128];
++    const char *p = args;
++    if (!next_word(&p, host, sizeof host)) {
++        serial_write("Usage: nslookup NAME   e.g. nslookup example.com\n");
++        return;
++    }
++    const psre_net_status_t *s = psre_net_get_status();
++    uint32_t ip;
++    if (s->configured && s->dns[0]) {
++        serial_write("Server: ");
++        put_ip(s->dns[0]);
++        serial_write("\n");
++    }
++    if (!psre_net_resolve(host, &ip, 8u * TICKS_PER_SECOND)) {
++        serial_write(host);
++        serial_write(": ");
++        serial_write(s->message);
++        serial_write("\n");
++        return;
++    }
++    serial_write("Name:    ");
++    serial_write(host);
++    serial_write("\nAddress: ");
++    put_ip(ip);
++    serial_write("\n");
++}
++
++/* ---- http / wget
++ * ------------------------------------------------------------------------------------------- */
++typedef struct {
++    uint32_t shown;
++    bool saving;
++    uint64_t saved, last_report;
++} sink_ctx_t;
++
++static bool show_sink(void *ctx, const uint8_t *d, uint32_t n) {
++    sink_ctx_t *c = (sink_ctx_t *)ctx;
++    for (uint32_t i = 0; i < n && c->shown < 1024u; ++i, ++c->shown) {
++        char ch = (char)d[i];
++        if (ch == '\r') {
++            continue;
++        }
++        serial_write_char((ch == '\n' || ch == '\t' || (ch >= 0x20 && ch < 0x7F)) ? ch : '.');
++    }
++    return true;
++}
++
++static bool save_sink(void *ctx, const uint8_t *d, uint32_t n) {
++    sink_ctx_t *c = (sink_ctx_t *)ctx;
++    if (!psre_copy_save_write(d, n)) {
++        return false;
++    }
++    c->saved += n;
++    if (c->saved - c->last_report >= 1024u * 1024u) {
++        c->last_report = c->saved;
++        serial_write("  ");
++        put_size(c->saved);
++        serial_write("...\n");
++    }
++    return true;
++}
++
++static void print_result(const psre_http_result_t *r, bool ok) {
++    if (r->status) {
++        serial_write("HTTP ");
++        put_u64((uint64_t)r->status);
++        if (r->content_type[0]) {
++            serial_write("  ");
++            serial_write(r->content_type);
++        }
++        serial_write("  ");
++        put_size(r->received);
++        if (r->redirects && ok) {
++            serial_write("  (redirected to ");
++            serial_write(r->final_url);
++            serial_write(")");
++        }
++        serial_write("\n");
++    }
++    if (!ok && r->error[0]) {
++        serial_write("http: ");
++        serial_write(r->error);
++        serial_write("\n");
++    } else if (!ok && r->status) {
++        serial_write("http: the server answered with an error (HTTP ");
++        put_u64((uint64_t)r->status);
++        serial_write(")\n");
++    }
++}
++
++static bool require_up(void) {
++    const psre_net_status_t *s = psre_net_get_status();
++    if (s->configured) {
++        return true;
++    }
++    serial_write(s->up ? "The network has no address yet: run 'net up' again or 'net static'.\n"
++                       : "The network is off: run 'net up' first.\n");
++    return false;
++}
++
++static void http_show(const char *args) {
++    char url[256];
++    const char *p = args;
++    if (!next_word(&p, url, sizeof url)) {
++        serial_write("Usage: http URL   e.g. http http://example.com/\n");
++        return;
++    }
++    if (!require_up()) {
++        return;
++    }
++    sink_ctx_t c = {0, false, 0, 0};
++    psre_http_result_t r;
++    serial_write("Connecting...\n");
++    bool ok = psre_http_get(url, show_sink, &c, 120u * TICKS_PER_SECOND, &r);
++    if (c.shown) {
++        serial_write(c.shown >= 1024u ? "\n[... first 1 KB shown]\n" : "\n");
++    }
++    print_result(&r, ok);
++}
++
++/* opens a USB stick (FAT32) if the open drive is not one */
++static bool open_usb_stick(void) {
++    char reason[96];
++    if (psre_copy_target_ok(reason)) {
++        return true;
++    }
++    psre_fs_volume_info_t v[PSRE_FS_MAX_VOLUMES];
++    uint32_t n = psre_fs_scan_volumes(v, PSRE_FS_MAX_VOLUMES);
++    for (uint32_t i = 0; i < n; ++i) {
++        if (v[i].usb && v[i].fs == PSRE_VOLUME_FAT32 && !psre_fs_claimed_by() && psre_fs_mount_scanned(i) &&
++            psre_copy_target_ok(reason)) {
++            return true;
++        }
++    }
++    serial_write("wget: ");
++    serial_write(reason[0] ? reason : "no USB stick (FAT32) found");
++    serial_write(".\nwget saves onto a USB stick formatted FAT32: plug one in.\n");
++    return false;
++}
++
++static void name_from_url(const char *url, char *out, uint32_t cap) {
++    const char *s = url;
++    for (const char *p = url; *p; ++p) {
++        if (p[0] == '/' && p[1] == '/') {
++            s = p + 2;
++            ++p;
++        }
++    }
++    const char *last = 0;
++    for (const char *p = s; *p && *p != '?' && *p != '#'; ++p) {
++        if (*p == '/') {
++            last = p + 1;
++        }
++    }
++    uint32_t n = 0;
++    if (last) {
++        for (const char *p = last; *p && *p != '?' && *p != '#' && n + 1u < cap; ++p) {
++            out[n++] = *p;
++        }
++    }
++    out[n] = 0;
++    if (!n) {
++        const char *def = "index.html";
++        for (n = 0; def[n] && n + 1u < cap; ++n) {
++            out[n] = def[n];
++        }
++        out[n] = 0;
++    }
++}
++
++static void wget(const char *args) {
++    char url[256], path[PSRE_COPY_PATH_MAX];
++    const char *p = args;
++    if (!next_word(&p, url, sizeof url)) {
++        serial_write("Usage: wget URL [PATH]   e.g. wget http://example.com/ /example.html\n"
++                     "Saves the file onto the USB stick (FAT32).\n");
++        return;
++    }
++    if (!require_up() || !open_usb_stick()) {
++        return;
++    }
++    char name[128];
++    name_from_url(url, name, sizeof name);
++    if (!next_word(&p, path, sizeof path)) {
++        path[0] = '/';
++        path[1] = 0;
++    }
++    uint32_t pl = 0;
++    while (path[pl]) {
++        ++pl;
++    }
++    if (path[pl - 1u] == '/') { /* a folder: add the name from the address */
++        for (uint32_t i = 0; name[i] && pl + 1u < sizeof path; ++i) {
++            path[pl++] = name[i];
++        }
++        path[pl] = 0;
++    } else if (path[0] != '/') {
++        for (uint32_t i = pl + 1u; i > 0u; --i) {
++            path[i] = path[i - 1u];
++        }
++        path[0] = '/';
++    }
++    char saved_as[PSRE_COPY_PATH_MAX];
++    if (!psre_copy_save_begin(path, saved_as)) {
++        serial_write("wget: ");
++        serial_write(psre_copy_get_status()->message);
++        serial_write("\n");
++        return;
++    }
++    serial_write("Downloading to ");
++    serial_write(saved_as);
++    serial_write(" ...\n");
++    sink_ctx_t c = {0, true, 0, 0};
++    psre_http_result_t r;
++    bool ok = psre_http_get(url, save_sink, &c, 600u * TICKS_PER_SECOND, &r);
++    bool kept = psre_copy_save_end(ok);
++    print_result(&r, ok);
++    if (ok && kept) {
++        serial_write("Saved ");
++        put_size(c.saved);
++        serial_write(" as ");
++        serial_write(saved_as);
++        serial_write(" on the USB stick.\n");
++    } else {
++        serial_write("Nothing was saved");
++        if (ok && !kept) {
++            serial_write(": ");
++            serial_write(psre_copy_get_status()->message);
++        }
++        serial_write(".\n");
++    }
++}
++
++bool psre_net_command(const char *cmd, const char *args) {
++    const char *a = args ? args : "";
++    if (equal(cmd, "net") || equal(cmd, "ifconfig")) {
++        char sub[16];
++        const char *p = a;
++        if (!next_word(&p, sub, sizeof sub) || equal(sub, "status")) {
++            print_config();
++        } else if (equal(sub, "up") || equal(sub, "dhcp")) {
++            (void)net_up();
++        } else if (equal(sub, "down")) {
++            psre_net_down();
++            serial_write("[M078] Network off.\n");
++        } else if (equal(sub, "static")) {
++            net_static(p);
++        } else {
++            serial_write("Usage: net [status|up|down|static IP/BITS GATEWAY [DNS]]\n");
++        }
++        return true;
++    }
++    if (equal(cmd, "ping")) {
++        if (require_up()) {
++            ping(a);
++        }
++        return true;
++    }
++    if (equal(cmd, "nslookup")) {
++        if (require_up()) {
++            nslookup(a);
++        }
++        return true;
++    }
++    if (equal(cmd, "http")) {
++        http_show(a);
++        return true;
++    }
++    if (equal(cmd, "wget")) {
++        wget(a);
++        return true;
++    }
++    return false;
++}
+diff --git a/kernel/src/main.c b/kernel/src/main.c
+index 6e4ec3d..cc9d5a8 100644
+--- a/kernel/src/main.c
++++ b/kernel/src/main.c
+@@ -165,6 +165,13 @@ __attribute__((noreturn)) void psre_kernel_main(void) {
+     psre_m013_initialize();
+     psre_m054_boot_ui_step("PCI configuration and MMIO services", "OK");
+ 
++    /* M077/M078: wired network card (Realtek RTL8111/8168) and the network stack; off until "net up". */
++    {
++        extern void psre_net_boot_initialize(void);
++        psre_net_boot_initialize();
++        psre_m054_boot_ui_step("Network card (Realtek RTL8111/8168)", "INFO");
++    }
++
+     /* M014: read-only live xHCI BAR capability discovery. */
+     psre_m014_initialize();
+     psre_m054_boot_ui_step("xHCI capability discovery", "OK");
+diff --git a/limine.conf b/limine.conf
+index 1d9a627..acf8d04 100644
+--- a/limine.conf
++++ b/limine.conf
+@@ -1,6 +1,6 @@
+ timeout: 3
+ 
+-/PSRE Integrated Build 4.9.35 (M001-M076)
++/PSRE Integrated Build 4.9.36 (M001-M078)
+     protocol: limine
+     path: boot():/boot/psre.elf
+     resolution: 1024x768x32
+diff --git a/tests/m077/run_host_tests.sh b/tests/m077/run_host_tests.sh
+new file mode 100644
+index 0000000..5506d5a
+--- /dev/null
++++ b/tests/m077/run_host_tests.sh
+@@ -0,0 +1,8 @@
++#!/bin/sh
++# M077 Realtek RTL8168 / RTL8139C+ driver against a model of the chip.
++set -eu
++ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
++TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
++cc -std=gnu11 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
++  -I"$ROOT/kernel/include" "$ROOT/kernel/src/m077/rtl8168.c" "$ROOT/tests/m077/test_nic.c" -o "$TMP/test_nic"
++"$TMP/test_nic"
+diff --git a/tests/m077/test_nic.c b/tests/m077/test_nic.c
+new file mode 100644
+index 0000000..100dae9
+--- /dev/null
++++ b/tests/m077/test_nic.c
+@@ -0,0 +1,312 @@
++/*
++ * M077 Realtek driver against a model of the chip: registers, the reset bit, the MAC, the PHY (powered
++ * down, as Windows leaves it), and the transmit/receive descriptor rings processed the way the chip does.
++ * DMA addresses are host pointers (PMM stub, HHDM offset 0).
++ */
++#include <psre/m077/nic.h>
++#include <psre/m004/pci.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int failures;
++#define CHECK(c)                                                             \
++    do {                                                                     \
++        if (!(c)) {                                                          \
++            fprintf(stderr, "CHECK failed line %d: %s (%s)\n", __LINE__, #c, \
++                    psre_nic_get_status()->message);                         \
++            ++failures;                                                      \
++        }                                                                    \
++    } while (0)
++
++/* ---- kernel stubs ---- */
++static uint64_t ticks;
++
++uint64_t psre_pit_ticks(void) {
++    return ++ticks;
++}
++
++void serial_write(const char *s) {
++    (void)s;
++}
++
++void serial_write_char(char c) {
++    (void)c;
++}
++
++uint64_t memory_map_hhdm_offset(void) {
++    return 0;
++}
++
++uint64_t pmm_alloc_contiguous_pages(uint64_t count, uint64_t max) {
++    (void)max;
++    void *p = aligned_alloc(4096, count * 4096);
++    return (uint64_t)(uintptr_t)p;
++}
++
++void *vmm_map_mmio(uint64_t phys, uint64_t size) {
++    (void)phys;
++    (void)size;
++    return 0;
++}
++
++static psre_pci_stats_t pci_stats;
++
++const psre_pci_device_t *psre_pci_get_devices(void) {
++    return 0;
++}
++
++const psre_pci_stats_t *psre_pci_get_stats(void) {
++    return &pci_stats;
++}
++
++bool psre_pci_enable_mmio_busmaster(uint8_t b, uint8_t d, uint8_t f) {
++    (void)b, (void)d, (void)f;
++    return false;
++}
++
++bool psre_pci_config_read8(uint8_t b, uint8_t d, uint8_t f, uint8_t o, uint8_t *v) {
++    (void)b, (void)d, (void)f, (void)o, (void)v;
++    return false;
++}
++
++bool psre_pci_config_read16(uint8_t b, uint8_t d, uint8_t f, uint8_t o, uint16_t *v) {
++    (void)b, (void)d, (void)f, (void)o, (void)v;
++    return false;
++}
++
++bool psre_pci_config_write16(uint8_t b, uint8_t d, uint8_t f, uint8_t o, uint16_t v) {
++    (void)b, (void)d, (void)f, (void)o, (void)v;
++    return false;
++}
++
++/* ---- the chip model ---- */
++typedef struct {
++    uint32_t opts1, opts2, lo, hi;
++} desc_t;
++
++typedef struct {
++    uint8_t r[256];
++    bool rtl8139, dead, stuck_reset;
++    uint16_t bmcr;       /* PHY register 0 */
++    uint32_t tx_i, rx_i; /* the chip's position in the rings */
++    uint8_t frames[300][1600];
++    uint32_t frame_len[300], frames_sent;
++    uint32_t rx_overflows, phy_writes;
++} chip_t;
++
++static chip_t chip;
++
++static uint64_t ring_addr(uint32_t lo_off) {
++    uint32_t lo, hi;
++    memcpy(&lo, chip.r + lo_off, 4);
++    memcpy(&hi, chip.r + lo_off + 4, 4);
++    return ((uint64_t)hi << 32) | lo;
++}
++
++static void chip_transmit(void) {
++    desc_t *ring = (desc_t *)(uintptr_t)ring_addr(0x20);
++    for (int guard = 0; guard < 64; ++guard) {
++        desc_t *d = &ring[chip.tx_i];
++        if (!(d->opts1 & (1u << 31))) {
++            break;
++        }
++        CHECK((d->opts1 & (1u << 29)) && (d->opts1 & (1u << 28))); /* one descriptor per frame */
++        uint32_t len = d->opts1 & 0xFFFF;
++        uint8_t *buf = (uint8_t *)(uintptr_t)(((uint64_t)d->hi << 32) | d->lo);
++        if (chip.frames_sent < 300) {
++            memcpy(chip.frames[chip.frames_sent], buf, len);
++            chip.frame_len[chip.frames_sent] = len;
++        }
++        ++chip.frames_sent;
++        bool eor = d->opts1 & (1u << 30);
++        d->opts1 &= ~(1u << 31);
++        chip.tx_i = eor ? 0 : chip.tx_i + 1;
++    }
++}
++
++/* the wire hands the chip a frame */
++static bool chip_receive(const uint8_t *f, uint32_t len, bool bad) {
++    desc_t *ring = (desc_t *)(uintptr_t)ring_addr(0xE4);
++    desc_t *d = &ring[chip.rx_i];
++    if (!(d->opts1 & (1u << 31))) {
++        ++chip.rx_overflows;
++        return false;
++    }
++    uint32_t size = d->opts1 & 0x3FFF;
++    CHECK(size >= len + 4);
++    uint8_t *buf = (uint8_t *)(uintptr_t)(((uint64_t)d->hi << 32) | d->lo);
++    memcpy(buf, f, len);
++    memset(buf + len, 0xCC, 4); /* CRC */
++    bool eor = d->opts1 & (1u << 30);
++    d->opts1 = (eor ? (1u << 30) : 0) | (1u << 29) | (1u << 28) | (bad ? (1u << 21) : 0) | (len + 4);
++    chip.rx_i = eor ? 0 : chip.rx_i + 1;
++    return true;
++}
++
++static uint32_t reg_read(void *ctx, uint32_t off, uint8_t w) {
++    (void)ctx;
++    if (chip.dead) {
++        return 0xFFFFFFFFu;
++    }
++    if (!chip.rtl8139 && off == 0xB8 && w == 4) { /* OCP read: answer at once */
++        uint32_t v;
++        memcpy(&v, chip.r + 0xB8, 4);
++        if (!(v & (1u << 31))) {
++            uint32_t addr = (v >> 16) << 1;
++            v = (1u << 31) | (addr == 0xA400 ? chip.bmcr : 0);
++            memcpy(chip.r + 0xB8, &v, 4);
++        }
++        return v;
++    }
++    uint32_t v = 0;
++    memcpy(&v, chip.r + off, w);
++    return v;
++}
++
++static void reg_write(void *ctx, uint32_t off, uint32_t v, uint8_t w) {
++    (void)ctx;
++    memcpy(chip.r + off, &v, w);
++    if (off == 0x37 && (v & 0x10) && !chip.stuck_reset) {
++        chip.r[0x37] &= (uint8_t)~0x10; /* reset finished */
++        chip.tx_i = chip.rx_i = 0;
++    }
++    if (!chip.rtl8139 && off == 0x38 && (v & 0x40)) {
++        chip_transmit();
++    }
++    if (chip.rtl8139 && off == 0xD9 && (v & 0x40)) {
++        chip_transmit();
++    }
++    if (!chip.rtl8139 && off == 0xB8 && (v & (1u << 31))) { /* OCP write */
++        uint32_t addr = ((v >> 16) & 0x7FFF) << 1;
++        if (addr == 0xA400) {
++            chip.bmcr = (uint16_t)v;
++            ++chip.phy_writes;
++        }
++        v &= ~(1u << 31);
++        memcpy(chip.r + 0xB8, &v, 4);
++    }
++}
++
++static void chip_power_on(bool rtl8139) {
++    memset(&chip, 0, sizeof chip);
++    chip.rtl8139 = rtl8139;
++    uint8_t mac[6] = {0x00, 0xE0, 0x4C, 0x68, 0x01, 0x23};
++    memcpy(chip.r, mac, 6);
++    uint32_t txcfg = rtl8139 ? 0x74000000u : (0x541u << 20); /* RTL8168h */
++    memcpy(chip.r + 0x40, &txcfg, 4);
++    chip.r[0x6C] = 0x02 | 0x10 | 0x01; /* link, 1000 Mbit/s, full duplex */
++    uint16_t bmsr = 0x782D, bmcr = 0x2100;
++    memcpy(chip.r + 0x64, &bmsr, 2);
++    memcpy(chip.r + 0x62, &bmcr, 2);
++    chip.bmcr = 0x0800; /* PHY powered down */
++}
++
++static void make_frame(uint8_t *f, uint32_t len, uint32_t seed) {
++    for (uint32_t i = 0; i < len; ++i) {
++        f[i] = (uint8_t)(seed * 31 + i * 7);
++    }
++}
++
++static void run(bool rtl8139) {
++    chip_power_on(rtl8139);
++    psre_nic_regs_t regs = {reg_read, reg_write, 0};
++    CHECK(psre_nic_start(&regs, rtl8139 ? PSRE_NIC_RTL8139CP : PSRE_NIC_RTL8168, rtl8139 ? 0x8139 : 0x8168));
++    const psre_nic_status_t *s = psre_nic_get_status();
++    CHECK(s->ready && s->link_up && s->mac[0] == 0x00 && s->mac[2] == 0x4C && s->mac[5] == 0x23);
++    if (rtl8139) {
++        CHECK(strcmp(s->chip, "RTL8139C+") == 0 && s->speed_mbps == 100 && s->full_duplex);
++        CHECK(chip.r[0xE0] == 0x03); /* C+ mode */
++    } else {
++        CHECK(s->chip_xid == 0x541 && strcmp(s->chip, "RTL8168h") == 0 && s->speed_mbps == 1000 &&
++              s->full_duplex);
++        CHECK(chip.phy_writes == 1 && chip.bmcr == 0x1200); /* powered up, auto-negotiation restarted */
++        uint16_t rms;
++        memcpy(&rms, chip.r + 0xDA, 2);
++        CHECK(rms == 2048);
++    }
++    CHECK((chip.r[0x37] & 0x0C) == 0x0C && chip.r[0x50] == 0); /* RX/TX on, config locked again */
++    uint32_t rxcfg;
++    memcpy(&rxcfg, chip.r + 0x44, 4);
++    CHECK((rxcfg & 0x0E) == 0x0E);
++    uint16_t imr;
++    memcpy(&imr, chip.r + 0x3C, 2);
++    CHECK(imr == 0);
++    uint64_t tx_ring = ring_addr(0x20), rx_ring = ring_addr(0xE4);
++    CHECK(tx_ring && !(tx_ring & 255) && rx_ring && !(rx_ring & 255));
++
++    /* transmit 100 frames: the 32-slot ring wraps three times; short frames are padded to 60 */
++    uint8_t f[1600];
++    for (uint32_t i = 0; i < 100; ++i) {
++        uint32_t len = i == 0 ? 14 : i == 1 ? 1514 : 42 + i * 13;
++        make_frame(f, len, i);
++        CHECK(psre_nic_send(f, len));
++        CHECK(chip.frames_sent == i + 1);
++        uint32_t want = len < 60 ? 60 : len;
++        CHECK(chip.frame_len[i] == want && memcmp(chip.frames[i], f, len) == 0);
++        for (uint32_t k = len; k < want; ++k) {
++            CHECK(chip.frames[i][k] == 0);
++        }
++    }
++    CHECK(!psre_nic_send(f, 1515) && !psre_nic_send(f, 10));
++    CHECK(s->tx_packets == 100);
++
++    /* receive 200 frames through the 64-slot ring; the CRC is cut off */
++    uint8_t got[1600];
++    for (uint32_t i = 0; i < 200; ++i) {
++        uint32_t len = 60 + (i * 37) % 1450;
++        make_frame(f, len, 1000 + i);
++        CHECK(chip_receive(f, len, false));
++        uint32_t n = psre_nic_receive(got, sizeof got);
++        CHECK(n == len && memcmp(got, f, len) == 0);
++    }
++    CHECK(psre_nic_receive(got, sizeof got) == 0);
++    /* a burst: 64 frames fit, the 65th is dropped by the chip until the driver gives slots back */
++    for (uint32_t i = 0; i < 65; ++i) {
++        make_frame(f, 100, i);
++        bool ok = chip_receive(f, 100, false);
++        CHECK(ok == (i < 64));
++    }
++    for (uint32_t i = 0; i < 64; ++i) {
++        CHECK(psre_nic_receive(got, sizeof got) == 100);
++        make_frame(f, 100, i);
++        CHECK(memcmp(got, f, 100) == 0);
++    }
++    CHECK(chip.rx_overflows == 1 && psre_nic_receive(got, sizeof got) == 0);
++    /* a frame with a receive error is skipped; the next good one comes through */
++    make_frame(f, 200, 7);
++    CHECK(chip_receive(f, 200, true) && chip_receive(f, 200, false));
++    uint32_t errors = s->rx_errors;
++    CHECK(psre_nic_receive(got, sizeof got) == 200 && s->rx_errors == errors + 1);
++    /* a small buffer gets the start of the frame */
++    CHECK(chip_receive(f, 200, false) && psre_nic_receive(got, 50) == 50 && memcmp(got, f, 50) == 0);
++    /* link down */
++    if (rtl8139) {
++        chip.r[0x64] &= (uint8_t)~0x04;
++    } else {
++        chip.r[0x6C] = 0;
++    }
++    CHECK(!psre_nic_link_up() && s->speed_mbps == 0);
++}
++
++int main(void) {
++    run(false); /* RTL8168h */
++    run(true);  /* RTL8139C+ (QEMU) */
++
++    /* a card that does not answer, a reset that never finishes */
++    chip_power_on(false);
++    chip.dead = true;
++    psre_nic_regs_t regs = {reg_read, reg_write, 0};
++    CHECK(!psre_nic_start(&regs, PSRE_NIC_RTL8168, 0x8168) &&
++          strstr(psre_nic_get_status()->message, "does not answer"));
++    chip_power_on(false);
++    chip.stuck_reset = true;
++    CHECK(!psre_nic_start(&regs, PSRE_NIC_RTL8168, 0x8168) &&
++          strstr(psre_nic_get_status()->message, "reset"));
++    CHECK(!psre_nic_send("xxxxxxxxxxxxxxxxxxxx", 20) && psre_nic_receive(regs.ctx, 0) == 0);
++    /* no card on the PCI bus */
++    CHECK(!psre_nic_initialize() && strstr(psre_nic_get_status()->message, "RTL8111/8168"));
++
++    printf("M077 Realtek driver: %s\n", failures ? "FAILED" : "passed");
++    return failures ? 1 : 0;
++}
+diff --git a/tests/m078/run_host_tests.sh b/tests/m078/run_host_tests.sh
+new file mode 100644
+index 0000000..9321e35
+--- /dev/null
++++ b/tests/m078/run_host_tests.sh
+@@ -0,0 +1,9 @@
++#!/bin/sh
++# M078 network stack on a simulated network (router with DHCP/DNS, lossy web server).
++set -eu
++ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
++TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
++S="$ROOT/kernel/src"
++cc -std=gnu11 -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -fsanitize=address,undefined -fno-sanitize-recover=undefined \
++  -I"$ROOT/kernel/include" -I"$ROOT" "$S/m078/net.c" "$S/m078/http.c" "$ROOT/tests/m078/test_net.c" -o "$TMP/test_net"
++"$TMP/test_net"
+diff --git a/tests/m078/test_net.c b/tests/m078/test_net.c
+new file mode 100644
+index 0000000..ec39004
+--- /dev/null
++++ b/tests/m078/test_net.c
+@@ -0,0 +1,708 @@
++/*
++ * M078 network stack on a simulated network. The "network" is a C model of:
++ *   a router 10.0.0.1 (ARP, DHCP server, DNS server, answers pings)
++ *   a web server 93.184.216.34 behind it (TCP port 80) whose sender drops, reorders and duplicates
++ *   segments on purpose, retransmits after a timeout, and honours PSRE's advertised window
++ * PSRE's frames can be dropped too. Time is simulated: every wait advances the clock by one tick.
++ */
++#include <psre/m078/net.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stddef.h>
++
++static int failures;
++#define CHECK(c)                                                                  \
++    do {                                                                          \
++        if (!(c)) {                                                               \
++            fprintf(stderr, "CHECK failed line %d: %s (net: %s)\n", __LINE__, #c, \
++                    psre_net_get_status()->message);                              \
++            ++failures;                                                           \
++        }                                                                         \
++    } while (0)
++
++/* ---- kernel stubs ---- */
++static uint64_t ticks;
++
++uint64_t psre_pit_ticks(void) {
++    return ticks;
++}
++
++void serial_write(const char *s) {
++    (void)s;
++}
++
++void serial_write_char(char c) {
++    (void)c;
++}
++
++/* ---- the network model ---- */
++#define ROUTER   0x0A000001u
++#define LEASE_IP 0x0A000032u /* 10.0.0.50 */
++#define SERVER   0x5DB8D822u /* 93.184.216.34 */
++static const uint8_t router_mac[6] = {0x02, 0, 0, 0, 0, 1};
++static const uint8_t psre_mac[6] = {0x52, 0x54, 0, 0x12, 0x34, 0x56};
++
++typedef struct {
++    uint8_t data[1600];
++    uint32_t len;
++    uint64_t due;
++} frame_t;
++
++static frame_t queue[4096];
++static uint32_t q_head, q_count;
++static uint32_t drop_psre_every; /* drop every Nth frame PSRE sends (0 = none) */
++static uint32_t psre_sent;
++static uint32_t dhcp_requests, dhcp_discovers, dns_queries, pings_seen, arp_requests_seen;
++static uint32_t dhcp_last_ciaddr;
++
++static uint16_t g16(const uint8_t *p) {
++    return (uint16_t)((p[0] << 8) | p[1]);
++}
++
++static uint32_t g32(const uint8_t *p) {
++    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
++}
++
++static void p16(uint8_t *p, uint32_t v) {
++    p[0] = (uint8_t)(v >> 8);
++    p[1] = (uint8_t)v;
++}
++
++static void p32(uint8_t *p, uint32_t v) {
++    p[0] = (uint8_t)(v >> 24);
++    p[1] = (uint8_t)(v >> 16);
++    p[2] = (uint8_t)(v >> 8);
++    p[3] = (uint8_t)v;
++}
++
++static uint16_t csum(uint32_t sum, const uint8_t *p, uint32_t n) {
++    for (uint32_t i = 0; i + 1 < n; i += 2) {
++        sum += g16(p + i);
++    }
++    if (n & 1) {
++        sum += (uint32_t)p[n - 1] << 8;
++    }
++    while (sum >> 16) {
++        sum = (sum & 0xFFFF) + (sum >> 16);
++    }
++    return (uint16_t)~sum;
++}
++
++static void deliver(const uint8_t *f, uint32_t len, uint32_t delay) {
++    if (q_count >= 4096) {
++        return;
++    }
++    frame_t *slot = &queue[(q_head + q_count++) % 4096];
++    memcpy(slot->data, f, len);
++    slot->len = len;
++    slot->due = ticks + delay;
++}
++
++/* builds Ethernet + IPv4 from the router side and queues it */
++static void send_ip(uint32_t src, uint32_t dst, uint8_t proto, const uint8_t *payload, uint32_t plen,
++                    uint8_t ttl, uint32_t delay, bool bcast) {
++    uint8_t f[1600];
++    memcpy(f, bcast ? (const uint8_t *)"\xff\xff\xff\xff\xff\xff" : psre_mac, 6);
++    memcpy(f + 6, router_mac, 6);
++    p16(f + 12, 0x0800);
++    uint8_t *h = f + 14;
++    memset(h, 0, 20);
++    h[0] = 0x45;
++    p16(h + 2, 20 + plen);
++    h[8] = ttl;
++    h[9] = proto;
++    p32(h + 12, src);
++    p32(h + 16, dst);
++    p16(h + 10, csum(0, h, 20));
++    memcpy(h + 20, payload, plen);
++    if (proto == 17 || proto == 6) { /* transport checksum */
++        uint8_t *t = h + 20;
++        uint32_t off = proto == 17 ? 6 : 16;
++        p16(t + off, 0);
++        uint32_t ps = (src >> 16) + (src & 0xFFFF) + (dst >> 16) + (dst & 0xFFFF) + proto + plen;
++        p16(t + off, csum(ps, t, plen));
++    }
++    deliver(f, 34 + plen, delay);
++}
++
++/* ---- DHCP / DNS / ICMP in the router ---- */
++static void dhcp_reply(const uint8_t *req, uint8_t type) {
++    uint8_t d[300];
++    memset(d, 0, sizeof d);
++    d[0] = 2;
++    d[1] = 1;
++    d[2] = 6;
++    memcpy(d + 4, req + 4, 4);
++    p32(d + 16, LEASE_IP);
++    memcpy(d + 28, req + 28, 6);
++    p32(d + 236, 0x63825363u);
++    uint32_t o = 240;
++    d[o++] = 53, d[o++] = 1, d[o++] = type;
++    d[o++] = 1, d[o++] = 4, p32(d + o, 0xFFFFFF00u), o += 4;
++    d[o++] = 3, d[o++] = 4, p32(d + o, ROUTER), o += 4;
++    d[o++] = 6, d[o++] = 8, p32(d + o, ROUTER), p32(d + o + 4, 0x08080808u), o += 8;
++    d[o++] = 51, d[o++] = 4, p32(d + o, 120), o += 4; /* 2-minute lease: renewal is tested */
++    d[o++] = 54, d[o++] = 4, p32(d + o, ROUTER), o += 4;
++    d[o++] = 255;
++    uint8_t u[8 + 300];
++    p16(u, 67);
++    p16(u + 2, 68);
++    p16(u + 4, 8 + o);
++    memcpy(u + 8, d, o);
++    send_ip(ROUTER, 0xFFFFFFFFu, 17, u, 8 + o, 64, 2, true);
++}
++
++static void handle_dhcp(const uint8_t *d, uint32_t len) {
++    uint8_t type = 0;
++    for (uint32_t o = 240; o + 2 < len && d[o] != 255;) {
++        if (d[o] == 53) {
++            type = d[o + 2];
++        }
++        o += 2 + d[o + 1];
++    }
++    if (type == 1) {
++        ++dhcp_discovers;
++        dhcp_reply(d, 2);
++    } else if (type == 3) {
++        ++dhcp_requests;
++        dhcp_last_ciaddr = g32(d + 12);
++        dhcp_reply(d, 5);
++    }
++}
++
++static void handle_dns(uint32_t src_port, const uint8_t *m, uint32_t len) {
++    ++dns_queries;
++    char name[256];
++    uint32_t o = 12, n = 0;
++    while (m[o] && o < len) {
++        uint32_t l = m[o];
++        if (n) {
++            name[n++] = '.';
++        }
++        memcpy(name + n, m + o + 1, l);
++        n += l;
++        o += 1 + l;
++    }
++    name[n] = 0;
++    uint32_t qend = o + 5;
++    uint8_t r[512];
++    memcpy(r, m, qend);
++    r[2] = 0x81;
++    r[3] = 0x80;
++    uint32_t rl = qend;
++    if (strcmp(name, "missing.test") == 0) {
++        r[3] = 0x83; /* NXDOMAIN */
++        p16(r + 6, 0);
++    } else if (strcmp(name, "slow.test") == 0) {
++        return; /* never answers */
++    } else {
++        /* example.test: CNAME web.cdn.test, then A for it */
++        p16(r + 6, 2);
++        uint8_t target[] = "\x03"
++                           "web"
++                           "\x03"
++                           "cdn"
++                           "\x04"
++                           "test";
++        uint32_t tl = sizeof target; /* includes the final 0 */
++        r[rl++] = 0xC0, r[rl++] = 12;
++        p16(r + rl, 5), p16(r + rl + 2, 1), p32(r + rl + 4, 60), p16(r + rl + 8, tl);
++        rl += 10;
++        uint32_t target_off = rl;
++        memcpy(r + rl, target, tl);
++        rl += tl;
++        r[rl++] = (uint8_t)(0xC0 | (target_off >> 8)), r[rl++] = (uint8_t)target_off;
++        p16(r + rl, 1), p16(r + rl + 2, 1), p32(r + rl + 4, 60), p16(r + rl + 8, 4);
++        rl += 10;
++        p32(r + rl, SERVER);
++        rl += 4;
++    }
++    uint8_t u[8 + 512];
++    p16(u, 53);
++    p16(u + 2, src_port);
++    p16(u + 4, 8 + rl);
++    memcpy(u + 8, r, rl);
++    send_ip(ROUTER, LEASE_IP, 17, u, 8 + rl, 64, 3, false);
++}
++
++/* ---- the web server's TCP ---- */
++typedef struct {
++    bool open;
++    uint16_t port, client_port;
++    uint32_t iss, rcv_nxt, snd_base, snd_next, client_wnd;
++    char request[2048];
++    uint32_t req_len;
++    bool responding, fin_sent, fin_acked, closed_by_client, got_rst;
++    uint8_t response[600000];
++    uint32_t resp_len;
++    uint64_t last_progress;
++    uint32_t segs_sent, drops, dup_acks;
++    uint32_t last_ack;
++    int mode; /* 0 normal, 1 refuse (RST), 2 silent, 3 reset in the middle */
++    uint32_t syn_seen;
++} server_t;
++
++static server_t srv;
++static uint32_t body_len_wanted = 300000;
++static bool chunked_response;
++
++static uint8_t body_byte(uint32_t i) {
++    return (uint8_t)((i * 2654435761u) >> 13);
++}
++
++static void tcp_out(uint32_t seq, uint8_t flags, const uint8_t *data, uint32_t dlen, uint32_t delay) {
++    uint8_t t[1600];
++    uint32_t hl = (flags & 0x02) ? 24 : 20;
++    memset(t, 0, hl);
++    p16(t, srv.port);
++    p16(t + 2, srv.client_port);
++    p32(t + 4, seq);
++    p32(t + 8, srv.rcv_nxt);
++    t[12] = (uint8_t)((hl / 4) << 4);
++    t[13] = flags;
++    p16(t + 14, 8192);
++    if (flags & 0x02) {
++        t[20] = 2, t[21] = 4, p16(t + 22, 1000); /* MSS 1000 */
++    }
++    if (dlen) {
++        memcpy(t + hl, data, dlen);
++    }
++    send_ip(SERVER, LEASE_IP, 6, t, hl + dlen, 55, delay, false);
++}
++
++static void build_response(void) {
++    const char *path = strchr(srv.request, ' ') + 1;
++    char head[512];
++    uint32_t n;
++    if (strncmp(path, "/moved ", 7) == 0) {
++        n = (uint32_t)sprintf(head, "HTTP/1.0 301 Moved\r\nLocation: /file\r\nContent-Length: 0\r\n\r\n");
++        memcpy(srv.response, head, n);
++        srv.resp_len = n;
++        return;
++    }
++    if (strncmp(path, "/secure ", 8) == 0) {
++        n = (uint32_t)sprintf(head, "HTTP/1.0 302 Found\r\nLocation: https://example.test/\r\n\r\n");
++        memcpy(srv.response, head, n);
++        srv.resp_len = n;
++        return;
++    }
++    if (strncmp(path, "/missing ", 9) == 0) {
++        n = (uint32_t)sprintf(
++            head, "HTTP/1.0 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 9\r\n\r\nnot here\n");
++        memcpy(srv.response, head, n);
++        srv.resp_len = n;
++        return;
++    }
++    if (chunked_response) {
++        n = (uint32_t)sprintf(head, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: "
++                                    "application/octet-stream\r\n\r\n");
++        memcpy(srv.response, head, n);
++        uint32_t o = n, i = 0, sz = 1;
++        while (i < body_len_wanted) {
++            uint32_t c = sz < body_len_wanted - i ? sz : body_len_wanted - i;
++            o += (uint32_t)sprintf((char *)srv.response + o, "%x;ext=1\r\n", c);
++            for (uint32_t k = 0; k < c; ++k) {
++                srv.response[o++] = body_byte(i + k);
++            }
++            srv.response[o++] = '\r', srv.response[o++] = '\n';
++            i += c;
++            sz = sz * 3 + 7;
++        }
++        o += (uint32_t)sprintf((char *)srv.response + o, "0\r\nX-Trailer: 1\r\n\r\n");
++        srv.resp_len = o;
++        return;
++    }
++    n = (uint32_t)sprintf(
++        head, "HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %u\r\n\r\n",
++        body_len_wanted);
++    memcpy(srv.response, head, n);
++    for (uint32_t i = 0; i < body_len_wanted; ++i) {
++        srv.response[n + i] = body_byte(i);
++    }
++    srv.resp_len = n + body_len_wanted;
++}
++
++/* sends what the window allows; drops every 7th new segment and reorders some on purpose */
++static void server_push(bool retransmit) {
++    if (!srv.responding) {
++        return;
++    }
++    if (retransmit) {
++        srv.snd_next = srv.snd_base;
++    }
++    uint32_t sent_now = 0;
++    while (srv.snd_next - srv.iss - 1 < srv.resp_len && srv.snd_next - srv.snd_base < srv.client_wnd &&
++           sent_now < 16) {
++        uint32_t off = srv.snd_next - srv.iss - 1;
++        uint32_t n = srv.resp_len - off < 1000 ? srv.resp_len - off : 1000;
++        if (n > srv.client_wnd - (srv.snd_next - srv.snd_base)) {
++            n = srv.client_wnd - (srv.snd_next - srv.snd_base);
++        }
++        if (srv.mode == 3 && off > 50000) { /* the server crashes */
++            tcp_out(srv.snd_next, 0x04, 0, 0, 1);
++            srv.responding = false;
++            srv.open = false;
++            return;
++        }
++        ++srv.segs_sent;
++        bool drop = !retransmit && srv.segs_sent % 7 == 0;
++        uint32_t delay = 1 + (srv.segs_sent % 5 == 0 ? 2 : 0); /* some arrive late: reordered */
++        if (!drop) {
++            tcp_out(srv.snd_next, 0x18, srv.response + off, n, delay);
++            if (srv.segs_sent % 11 == 0) {
++                tcp_out(srv.snd_next, 0x18, srv.response + off, n, delay + 1); /* duplicate */
++            }
++        } else {
++            ++srv.drops;
++        }
++        srv.snd_next += n;
++        ++sent_now;
++    }
++    if (srv.snd_next - srv.iss - 1 >= srv.resp_len && !srv.fin_sent && srv.snd_base == srv.snd_next) {
++        tcp_out(srv.snd_next, 0x11, 0, 0, 1);
++        srv.fin_sent = true;
++    }
++}
++
++static void handle_tcp(const uint8_t *t, uint32_t len) {
++    uint16_t sport = g16(t), dport = g16(t + 2);
++    uint32_t seq = g32(t + 4), ack = g32(t + 8);
++    uint8_t flags = t[13];
++    uint32_t hl = (uint32_t)(t[12] >> 4) * 4;
++    uint32_t dlen = len - hl;
++    if (flags & 0x02) { /* SYN */
++        ++srv.syn_seen;
++        if (srv.syn_seen == 1) {
++            return; /* the first SYN is lost */
++        }
++        memset(&srv, 0, offsetof(server_t, response));
++        srv.syn_seen = 2;
++        srv.mode = dport == 81 ? 1 : dport == 82 ? 2 : dport == 83 ? 3 : 0;
++        if (srv.mode == 1) {
++            srv.port = dport;
++            srv.client_port = sport;
++            srv.rcv_nxt = seq + 1;
++            tcp_out(0, 0x14, 0, 0, 1); /* RST+ACK: refused */
++            return;
++        }
++        if (srv.mode == 2) {
++            return;
++        }
++        srv.open = true;
++        srv.port = dport;
++        srv.client_port = sport;
++        srv.iss = 1000000;
++        srv.rcv_nxt = seq + 1;
++        srv.snd_base = srv.snd_next = srv.iss + 1;
++        srv.client_wnd = g16(t + 14);
++        srv.last_progress = ticks;
++        tcp_out(srv.iss, 0x12, 0, 0, 1);
++        return;
++    }
++    if (!srv.open || sport != srv.client_port) {
++        return;
++    }
++    if (flags & 0x04) {
++        srv.got_rst = true;
++        srv.open = false;
++        return;
++    }
++    srv.client_wnd = g16(t + 14);
++    if (flags & 0x10) {
++        if ((int32_t)(ack - srv.snd_base) > 0 && (int32_t)(ack - srv.snd_next) <= 0) {
++            srv.snd_base = ack;
++            srv.last_progress = ticks;
++            srv.dup_acks = 0;
++        } else if (ack == srv.snd_base && srv.responding && !dlen) {
++            if (++srv.dup_acks == 3) { /* fast retransmit */
++                server_push(true);
++            }
++        }
++        if (srv.fin_sent && ack == srv.snd_next + 1) {
++            srv.fin_acked = true;
++        }
++    }
++    if (dlen && seq == srv.rcv_nxt && !srv.responding) {
++        memcpy(srv.request + srv.req_len, t + hl, dlen);
++        srv.req_len += dlen;
++        srv.request[srv.req_len] = 0;
++        srv.rcv_nxt += dlen;
++        tcp_out(srv.snd_next, 0x10, 0, 0, 1);
++        if (strstr(srv.request, "\r\n\r\n")) {
++            build_response();
++            srv.responding = true;
++        }
++    }
++    if (flags & 0x01) {
++        srv.closed_by_client = true;
++        srv.rcv_nxt = seq + dlen + 1;
++        tcp_out(srv.snd_next + (srv.fin_sent ? 1 : 0), 0x10, 0, 0, 1);
++    }
++    server_push(false);
++}
++
++static void server_timer(void) {
++    if (srv.open && srv.responding && srv.snd_base != srv.snd_next && ticks - srv.last_progress > 30) {
++        srv.last_progress = ticks;
++        server_push(true);
++    }
++    if (srv.open && srv.fin_sent && !srv.fin_acked && ticks - srv.last_progress > 30) {
++        srv.last_progress = ticks;
++        tcp_out(srv.snd_next, 0x11, 0, 0, 1);
++    }
++}
++
++/* ---- the NIC as PSRE sees it ---- */
++static bool fake_send(const void *frame, uint32_t len) {
++    const uint8_t *f = (const uint8_t *)frame;
++    (void)len;
++    ++psre_sent;
++    if (drop_psre_every && psre_sent % drop_psre_every == 0) {
++        return true; /* lost on the wire */
++    }
++    if (g16(f + 12) == 0x0806) {
++        const uint8_t *a = f + 14;
++        if (g16(a + 6) == 1) {
++            ++arp_requests_seen;
++            if (g32(a + 24) == ROUTER) {
++                uint8_t r[42];
++                memcpy(r, psre_mac, 6);
++                memcpy(r + 6, router_mac, 6);
++                p16(r + 12, 0x0806);
++                uint8_t *ra = r + 14;
++                p16(ra, 1), p16(ra + 2, 0x0800), ra[4] = 6, ra[5] = 4, p16(ra + 6, 2);
++                memcpy(ra + 8, router_mac, 6);
++                p32(ra + 14, ROUTER);
++                memcpy(ra + 18, psre_mac, 6);
++                memcpy(ra + 24, a + 14, 4);
++                deliver(r, 42, 1);
++            }
++        }
++        return true;
++    }
++    if (g16(f + 12) != 0x0800) {
++        return true;
++    }
++    const uint8_t *h = f + 14;
++    uint32_t tot = g16(h + 2);
++    CHECK(csum(0, h, 20) == 0);
++    uint32_t src = g32(h + 12), dst = g32(h + 16);
++    const uint8_t *p = h + 20;
++    uint32_t plen = tot - 20;
++    if (h[9] == 17 || h[9] == 6) { /* PSRE's checksums must be right */
++        uint32_t ps = (src >> 16) + (src & 0xFFFF) + (dst >> 16) + (dst & 0xFFFF) + h[9] + plen;
++        CHECK(csum(ps, p, plen) == 0);
++    }
++    if (h[9] == 1 && p[0] == 8) {
++        ++pings_seen;
++        uint8_t r[1500];
++        memcpy(r, p, plen);
++        r[0] = 0;
++        p16(r + 2, 0);
++        p16(r + 2, csum(0, r, plen));
++        send_ip(dst, src, 1, r, plen, 57, 4, false); /* 40 ms round trip */
++    } else if (h[9] == 17 && g16(p + 2) == 67) {
++        handle_dhcp(p + 8, plen - 8);
++    } else if (h[9] == 17 && g16(p + 2) == 53 && (dst == ROUTER || dst == 0x08080808u)) {
++        handle_dns(g16(p), p + 8, plen - 8);
++    } else if (h[9] == 6 && dst == SERVER) {
++        handle_tcp(p, plen);
++    }
++    return true;
++}
++
++static uint32_t fake_receive(void *buf, uint32_t cap) {
++    if (!q_count || queue[q_head].due > ticks) {
++        /* frames are due in order of arrival, except "late" ones: look for any due frame */
++        for (uint32_t i = 0; i < q_count; ++i) {
++            frame_t *f = &queue[(q_head + i) % 4096];
++            if (f->due <= ticks) {
++                uint32_t n = f->len < cap ? f->len : cap;
++                memcpy(buf, f->data, n);
++                /* remove it: move the head frame into its place */
++                *f = queue[q_head];
++                q_head = (q_head + 1) % 4096;
++                --q_count;
++                return n;
++            }
++        }
++        return 0;
++    }
++    frame_t *f = &queue[q_head];
++    uint32_t n = f->len < cap ? f->len : cap;
++    memcpy(buf, f->data, n);
++    q_head = (q_head + 1) % 4096;
++    --q_count;
++    return n;
++}
++
++static bool fake_link(void) {
++    return true;
++}
++
++static void hook(void) {
++    ++ticks;
++    server_timer();
++}
++
++/* ---- HTTP sink ---- */
++static uint32_t got_len, got_bad;
++
++static bool sink(void *ctx, const uint8_t *d, uint32_t n) {
++    (void)ctx;
++    for (uint32_t i = 0; i < n; ++i) {
++        if (d[i] != body_byte(got_len + i)) {
++            ++got_bad;
++        }
++    }
++    got_len += n;
++    return true;
++}
++
++int main(void) {
++    psre_net_if_t nif = {fake_send, fake_receive, fake_link, {0}};
++    memcpy(nif.mac, psre_mac, 6);
++    psre_net_attach(&nif);
++    psre_net_set_wait_hook(hook);
++
++    /* not up yet */
++    uint32_t ip;
++    CHECK(!psre_net_resolve("example.test", &ip, 100));
++    CHECK(psre_net_up());
++
++    /* DHCP: offer, request, ack; some of PSRE's frames get lost */
++    drop_psre_every = 3;
++    CHECK(psre_net_dhcp(30 * 100));
++    drop_psre_every = 0;
++    const psre_net_status_t *s = psre_net_get_status();
++    CHECK(s->configured && s->dhcp && s->ip == LEASE_IP && s->mask == 0xFFFFFF00u && s->gateway == ROUTER);
++    CHECK(s->dns[0] == ROUTER && s->dns[1] == 0x08080808u && s->lease_seconds == 120);
++    char t[16];
++    psre_net_format_ip(s->ip, t);
++    CHECK(strcmp(t, "10.0.0.50") == 0);
++    CHECK(psre_net_parse_ip("192.168.1.254", &ip) && ip == 0xC0A801FEu);
++    CHECK(!psre_net_parse_ip("192.168.1", &ip) && !psre_net_parse_ip("1.2.3.256", &ip) &&
++          !psre_net_parse_ip("1.2.3.4x", &ip));
++
++    /* ping through the router (ARP first) */
++    uint32_t rtt = 0;
++    uint8_t ttl = 0;
++    CHECK(psre_net_ping(SERVER, 1, 200, &rtt, &ttl) && ttl == 57 && rtt >= 4 && rtt < 20);
++    CHECK(arp_requests_seen >= 1 && pings_seen == 1);
++    uint32_t arp_before = arp_requests_seen;
++    CHECK(psre_net_ping(SERVER, 2, 200, &rtt, &ttl));
++    CHECK(arp_requests_seen == arp_before); /* the router's MAC is remembered */
++
++    /* DNS: CNAME then A; NXDOMAIN; no answer */
++    CHECK(psre_net_resolve("example.test", &ip, 500) && ip == SERVER);
++    CHECK(!psre_net_resolve("missing.test", &ip, 500) && strstr(s->message, "not found"));
++    uint32_t q0 = dns_queries;
++    CHECK(!psre_net_resolve("slow.test", &ip, 800) && strstr(s->message, "no answer"));
++    CHECK(dns_queries - q0 == 4); /* asked again, also the second DNS server */
++    CHECK(!psre_net_resolve("bad..name", &ip, 100));
++    CHECK(psre_net_resolve("10.1.2.3", &ip, 1) && ip == 0x0A010203u);
++
++    /* HTTP: 300 KB with loss, reordering, duplicates, and the first SYN lost */
++    psre_http_result_t r;
++    got_len = got_bad = 0;
++    uint64_t t0 = ticks;
++    CHECK(psre_http_get("http://example.test/file", sink, 0, 60000, &r));
++    CHECK(r.status == 200 && r.length == 300000 && r.received == 300000 && got_len == 300000 && got_bad == 0);
++    CHECK(srv.drops > 10 && srv.syn_seen == 2);
++    CHECK(strstr(srv.request, "GET /file HTTP/1.0\r\nHost: example.test\r\n") == srv.request);
++    printf("300 KB over a lossy link: %llu ticks, %u segments dropped by the server, %u resends\n",
++           (unsigned long long)(ticks - t0), srv.drops, srv.segs_sent);
++    CHECK(srv.closed_by_client || srv.got_rst || srv.fin_acked);
++
++    /* the same with PSRE's own frames being lost (ACKs, the request) */
++    drop_psre_every = 9;
++    srv.syn_seen = 1; /* no SYN loss this time */
++    got_len = got_bad = 0;
++    body_len_wanted = 100000;
++    CHECK(psre_http_get("http://example.test:80/file?x=1", sink, 0, 60000, &r));
++    CHECK(r.status == 200 && got_len == 100000 && got_bad == 0);
++    drop_psre_every = 0;
++
++    /* chunked body, chunk extensions and trailers */
++    chunked_response = true;
++    srv.syn_seen = 1;
++    got_len = got_bad = 0;
++    body_len_wanted = 70000;
++    CHECK(psre_http_get("example.test/chunked", sink, 0, 60000, &r));
++    CHECK(r.status == 200 && got_len == 70000 && got_bad == 0 && r.received == 70000);
++    if (got_len != 70000) {
++        fprintf(stderr, "chunked: status %d got %u bad %u error '%s'\n", r.status, got_len, got_bad, r.error);
++    }
++    chunked_response = false;
++
++    /* redirect (relative), 404, https redirect, https URL */
++    srv.syn_seen = 1;
++    got_len = got_bad = 0;
++    body_len_wanted = 5000;
++    CHECK(psre_http_get("http://example.test/moved", sink, 0, 60000, &r));
++    CHECK(r.status == 200 && r.redirects == 1 && got_len == 5000 &&
++          strcmp(r.final_url, "http://example.test/file") == 0);
++    srv.syn_seen = 1;
++    CHECK(!psre_http_get("http://example.test/missing", 0, 0, 60000, &r) && r.status == 404 &&
++          r.received == 9);
++    srv.syn_seen = 1;
++    CHECK(!psre_http_get("http://example.test/secure", 0, 0, 60000, &r) &&
++          strstr(r.error, "HTTPS is not supported"));
++    CHECK(!psre_http_get("https://example.test/", 0, 0, 100, &r) && strstr(r.error, "HTTPS"));
++    CHECK(!psre_http_get("ftp://example.test/", 0, 0, 100, &r) && strstr(r.error, "only http"));
++    CHECK(!psre_http_get("http://example.test:99999/", 0, 0, 100, &r) && strstr(r.error, "port"));
++
++    /* refused, no answer, reset in the middle */
++    srv.syn_seen = 1;
++    CHECK(!psre_http_get("http://example.test:81/", 0, 0, 60000, &r) && strstr(r.error, "refused"));
++    srv.syn_seen = 1;
++    uint64_t t1 = ticks;
++    CHECK(!psre_http_get("http://example.test:82/", 0, 0, 60000, &r) && strstr(r.error, "connect"));
++    CHECK(ticks - t1 <= 1100);
++    srv.syn_seen = 1;
++    got_len = 0;
++    body_len_wanted = 200000;
++    CHECK(!psre_http_get("http://example.test:83/file", sink, 0, 60000, &r) && strstr(r.error, "reset"));
++    CHECK(got_len < 200000);
++
++    /* a host that is not there (no ARP answer) */
++    psre_net_set_static(LEASE_IP, 0xFFFFFF00u, 0x0A000063u, ROUTER); /* gateway .99 does not exist */
++    CHECK(!psre_net_ping(SERVER, 9, 100, &rtt, &ttl) && strstr(s->message, "no answer from 10.0.0.99"));
++    psre_net_set_static(LEASE_IP, 0xFFFFFF00u, 0, ROUTER);
++    CHECK(!psre_net_ping(SERVER, 10, 100, &rtt, &ttl) && strstr(s->message, "no gateway"));
++
++    /* DHCP again, then the lease is renewed at half time (60 s) */
++    CHECK(psre_net_dhcp(3000));
++    uint32_t req_before = dhcp_requests;
++    psre_net_sleep(62 * 100);
++    CHECK(dhcp_requests == req_before + 1 && dhcp_last_ciaddr == LEASE_IP && s->dhcp_renewals == 1 &&
++          s->configured);
++
++    /* an unexpected TCP segment gets a reset */
++    uint32_t resets = s->tcp_resets_sent;
++    uint8_t stray[20] = {0};
++    p16(stray, 80), p16(stray + 2, 50000), p32(stray + 4, 1234), stray[12] = 0x50, stray[13] = 0x10;
++    send_ip(SERVER, LEASE_IP, 6, stray, 20, 50, 0, false);
++    psre_net_poll();
++    CHECK(s->tcp_resets_sent == resets + 1);
++
++    /* ARP: PSRE answers who-has for its own address */
++    uint8_t who[42];
++    memset(who, 0xFF, 6);
++    memcpy(who + 6, router_mac, 6);
++    p16(who + 12, 0x0806);
++    uint8_t *wa = who + 14;
++    p16(wa, 1), p16(wa + 2, 0x0800), wa[4] = 6, wa[5] = 4, p16(wa + 6, 1);
++    memcpy(wa + 8, router_mac, 6), p32(wa + 14, ROUTER), memset(wa + 18, 0, 6), p32(wa + 24, LEASE_IP);
++    deliver(who, 42, 0);
++    uint32_t replies = s->arp_replies_sent;
++    psre_net_poll();
++    CHECK(s->arp_replies_sent == replies + 1);
++
++    psre_net_down();
++    CHECK(!s->configured && !psre_net_ping(SERVER, 11, 10, &rtt, &ttl));
++
++    printf("M078 network stack: %s\n", failures ? "FAILED" : "passed");
++    return failures ? 1 : 0;
++}
+-- 
+2.43.0
+

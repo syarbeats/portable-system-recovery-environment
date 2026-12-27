@@ -10,6 +10,9 @@ PSRE is a freestanding, x86_64 recovery operating environment that provides read
 
 <img width="1032" height="781" alt="image" src="https://github.com/user-attachments/assets/8bbc56e3-e112-4b95-b4c9-b1a771980e22" />
 
+<img width="1025" height="836" alt="image" src="https://github.com/user-attachments/assets/85d1120e-6e61-43f3-b7cc-aa040dff93dc" />
+
+
 ![alt text](image.png)
 
 ## Build
@@ -150,6 +153,20 @@ date                 # show date, time, time zone and RTC details
 ```
 
 To make it permanent, build with `make PSRE_TZ=+07:00 iso`, or put `cmdline: tz=+07:00` in `limine.conf`. `make run` starts QEMU with `-rtc base=localtime`, so the clock matches your computer with the default setting; `make run QEMU_RTC="-rtc base=utc" PSRE_TZ=+07:00` simulates a UTC clock. See docs/M072_CLOCK.md.
+
+## Network (wired Ethernet)
+
+PSRE drives the Realtek RTL8111/8168 Gigabit Ethernet chip found on most PC motherboards (PCI 10EC:8168; also 8161, 8169) and has a small IPv4 stack: DHCP, ping, DNS, TCP and HTTP downloads. Networking stays off until you start it, and PSRE runs no server. In the Terminal:
+
+```
+net up                              # get an address from the router (DHCP)
+ping 8.8.8.8
+nslookup example.com
+http http://example.com/            # show a page (http:// only; no HTTPS yet)
+wget http://example.com/file.zip    # save onto the USB stick (FAT32)
+```
+
+`make run` includes QEMU's RTL8139 (driven by the same code) on QEMU's user network; the host is 10.0.2.2. Details and limits: docs/M078_NETWORK.md.
 
 ## Copy files to a USB stick
 
