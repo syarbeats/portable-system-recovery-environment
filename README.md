@@ -10,6 +10,9 @@ PSRE is a freestanding, x86_64 recovery operating environment that provides read
 
 <img width="1032" height="781" alt="image" src="https://github.com/user-attachments/assets/8bbc56e3-e112-4b95-b4c9-b1a771980e22" />
 
+<img width="1025" height="836" alt="image" src="https://github.com/user-attachments/assets/85d1120e-6e61-43f3-b7cc-aa040dff93dc" />
+
+
 ![alt text](image.png)
 
 ## Build
